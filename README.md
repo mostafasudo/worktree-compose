@@ -13,6 +13,7 @@ Every worktree gets its own ports, database, cache, and containers — **automat
 [![node](https://img.shields.io/node/v/worktree-compose?color=339933&logo=node.js&logoColor=white)](https://nodejs.org)
 [![license](https://img.shields.io/npm/l/worktree-compose?color=blue)](https://github.com/mostafasudo/worktree-compose/blob/main/LICENSE)
 [![DevHunt](https://img.shields.io/badge/DevHunt-%231%20Product%20of%20the%20Week-ff6154)](https://devhunt.org/tool/worktree-compose)
+[![Glama MCP server](https://glama.ai/mcp/servers/mostafasudo/worktree-compose/badges/score.svg)](https://glama.ai/mcp/servers/mostafasudo/worktree-compose)
 
 **[worktree-compose.com](https://www.worktree-compose.com)** · [Changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGELOG.md) · [Agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md) · [GitHub](https://github.com/mostafasudo/worktree-compose)
 
@@ -635,6 +636,8 @@ Status checks, teardown, and cleanup use the same CLI and global flags as compos
 ## MCP Server
 
 Built-in [MCP](https://modelcontextprotocol.io/) server, so AI agents can manage their stacks themselves. It works on the git repository of the directory it starts in — your agent's project. The setups below use the global install.
+
+It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose`, and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose), where you can browse its tools and check its quality score.
 
 ### Setup
 
