@@ -12,4 +12,6 @@ export interface CoreIo {
   signal?: AbortSignal;
   /** Receives captured compose output lines (MCP progress), when not `live`. */
   onOutput?: (line: string) => void;
+  /** Answers "is this host port taken?" (defaults to probing the host; tests replace it). */
+  portProbe?: (port: number) => Promise<boolean>;
 }

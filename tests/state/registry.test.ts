@@ -9,6 +9,7 @@ import {
   reconcileWorktrees,
   recordEnvFiles,
   recordIsLive,
+  recordServices,
   stateFile,
   withStateLock,
 } from "../../src/state/registry.js";
@@ -241,19 +242,58 @@ describe("worktree registry", () => {
 
     it("still refuses a registry from a newer wtc", () => {
       fs.mkdirSync(path.join(commonDir, "wtc"), { recursive: true });
-      fs.writeFileSync(stateFile(commonDir), JSON.stringify({ version: 3, worktrees: [] }));
+      fs.writeFileSync(stateFile(commonDir), JSON.stringify({ version: 4, worktrees: [] }));
       expect(() => reconcile([main, a], new Map(), { readOnly: true })).toThrow(NewerStateError);
     });
   });
 
   it("refuses a state file written by a newer wtc and leaves it untouched", () => {
     fs.mkdirSync(path.join(commonDir, "wtc"), { recursive: true });
-    const newer = JSON.stringify({ version: 2, worktrees: [{ path: "/x", index: 7 }] });
+    const newer = JSON.stringify({ version: 3, worktrees: [{ path: "/x", index: 7 }] });
     fs.writeFileSync(stateFile(commonDir), newer);
     expect(() => reconcile([main, a])).toThrow(NewerStateError);
-    expect(() => reconcile([main, a])).toThrow(/newer wtc \(state version 2\); upgrade wtc/);
+    expect(() => reconcile([main, a])).toThrow(/newer wtc \(state version 3\); upgrade wtc/);
     expect(fs.readFileSync(stateFile(commonDir), "utf-8")).toBe(newer);
     expect(fs.readdirSync(path.join(commonDir, "wtc"))).toEqual(["state.json"]);
+  });
+
+  it("reads a version 1 registry as it is and writes it back as version 2", () => {
+    fs.mkdirSync(path.join(commonDir, "wtc"), { recursive: true });
+    const record = { path: "/repo/wt-a", index: 4, project: "myapp-wt-4-feat-a", branch: "feat-a", createdAt: "2026-01-01T00:00:00.000Z" };
+    fs.writeFileSync(stateFile(commonDir), JSON.stringify({ version: 1, worktrees: [record] }));
+
+    const result = reconcile([main, a, b]);
+
+    expect(result.warnings).toEqual([]);
+    expect(result.worktrees.map((w) => [w.branch, w.index])).toEqual([["feat-a", 4], ["feat-b", 1]]);
+    expect(JSON.parse(fs.readFileSync(stateFile(commonDir), "utf-8")).version).toBe(2);
+  });
+
+  it("hands a record's ports and services back with the worktree", () => {
+    reconcile([main, a, b]);
+    const state = peekState(commonDir)!;
+    state.worktrees[0].ports = { API_PORT: 23001, "web:8080": 28081 };
+    fs.writeFileSync(stateFile(commonDir), JSON.stringify(state));
+    recordServices(commonDir, a.path, ["web", "db"]);
+
+    const again = reconcile([main, a, b]);
+    expect(again.worktrees[0].ports).toEqual({ API_PORT: 23001, "web:8080": 28081 });
+    expect(again.worktrees[0].services).toEqual(["web", "db"]);
+    expect(again.worktrees[1].ports).toBeUndefined();
+    expect(again.worktrees[1].services).toBeUndefined();
+
+    recordServices(commonDir, a.path, null);
+    expect(reconcile([main, a, b]).worktrees[0].services).toBeUndefined();
+  });
+
+  it("drops a record whose ports are not port numbers (kept as a backup)", () => {
+    fs.mkdirSync(path.join(commonDir, "wtc"), { recursive: true });
+    const record = { path: "/repo/wt-a", index: 1, project: "myapp-wt-1-feat-a", branch: "feat-a", createdAt: "x", ports: { API_PORT: "23001" } };
+    fs.writeFileSync(stateFile(commonDir), JSON.stringify({ version: 2, worktrees: [record] }));
+
+    const result = reconcile([main, a]);
+
+    expect(result.warnings.join("\n")).toMatch(/Ignored 1 malformed record/);
   });
 
   it("backs up a state file with an invalid version", () => {
@@ -298,7 +338,7 @@ describe("worktree registry", () => {
     const dir = path.join(commonDir, "wtc");
     expect(fs.readdirSync(dir).sort()).toEqual(["state.json"]);
     const doc = JSON.parse(fs.readFileSync(stateFile(commonDir), "utf-8"));
-    expect(doc.version).toBe(1);
+    expect(doc.version).toBe(2);
     expect(doc.worktrees.map((r: { index: number }) => r.index)).toEqual([1, 2]);
   });
 

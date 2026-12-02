@@ -123,8 +123,9 @@ describe("list and doctor (fake engine)", () => {
       expect(titles).toContain("ok Compose engine: podman compose");
       expect(titles).toContain("ok podman daemon reachable");
       expect(titles).toContain("warn Raw port mapping (not isolated)");
-      expect(titles).toContain("warn 1 allocated port(s) already in use");
-      expect(result.checks.find((c) => c.title.includes("already in use"))?.detail).toBe(
+      // Not a problem any more: the next start moves the port.
+      expect(titles).toContain("ok 1 port(s) of stopped stacks are taken by something else");
+      expect(result.checks.find((c) => c.title.includes("taken by something else"))?.detail).toBe(
         `worktree 1 (a) WEB_PORT=${port}`,
       );
     } finally {

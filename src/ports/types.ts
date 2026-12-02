@@ -22,4 +22,9 @@ export interface PortAllocation {
   containerPort: number;
   /** The host port the compose file publishes in the main checkout. */
   defaultPort: number;
+  /**
+   * A name for this port in env values (`envOverrides`, the env file): the
+   * compose variable, or `WTC_<SERVICE>_PORT` for a hardcoded port.
+   */
+  variable?: string;
 }

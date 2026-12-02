@@ -35,6 +35,39 @@ export interface WtcConfig {
    * or `["docker-compose"]`. `WTC_COMPOSE_COMMAND` takes precedence.
    */
   composeCommand?: string | string[];
+  /**
+   * Compose file(s), relative to the repository root, when the project's is
+   * not one of the default names at the root: one path, or several that
+   * compose merges in order (like `-f a -f b`).
+   */
+  composeFile?: string | string[];
+  /**
+   * Services `start` brings up by default (with whatever they depend on),
+   * instead of every service. `--service` replaces it for a run.
+   */
+  services?: string[];
+  /**
+   * Services a worktree stack does not run itself: it reaches the main
+   * checkout's instance under the same name. For heavy infrastructure
+   * that worktrees can share (search, queues).
+   */
+  shared?: string[];
+  /**
+   * Named volumes copied from the main checkout's stack into a worktree
+   * stack the first time it starts: `true` for all of them, or their keys.
+   */
+  seedVolumes?: boolean | string[];
+  /**
+   * Host ports for processes that run outside compose (a dev server
+   * started on the host): variable → default port. Each worktree gets its
+   * own value, written to its env file.
+   */
+  ports?: Record<string, number>;
+  /**
+   * Rewrite `localhost:<port>` in the env files copied into a worktree to
+   * the worktree's own ports. Defaults to true.
+   */
+  rewriteEnvPorts?: boolean;
 }
 
 function readJsonFile(file: string): unknown {

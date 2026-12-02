@@ -20,6 +20,15 @@ export function resolveInside(root: string, rel: string): string | null {
   return abs;
 }
 
+/** `p` with symlinks resolved when it exists (macOS `/tmp`, a symlinked checkout), else as it is. */
+export function realPath(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
 /** True if `child` is `parent` or lies inside it. */
 export function isWithin(parent: string, child: string): boolean {
   const rel = path.relative(parent, child);

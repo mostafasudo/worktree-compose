@@ -1,0 +1,234 @@
+import { listContainers } from "../compose/status.js";
+import { runAsync, tailLines } from "../utils/exec.js";
+import { composeArgs, composeBin } from "../compose/engine.js";
+import type { ComposeEngine } from "../compose/engine.js";
+import type { PsContainer } from "../compose/status.js";
+import type { ComposeService } from "../compose/types.js";
+import type { ComposeCallEnv } from "./compose.js";
+
+/** One service of a stack, as the engine reports its containers. */
+export interface ServiceState {
+  service: string;
+  /**
+   * `running`, `exited`, `created`, `restarting`, `paused`, `dead` — the
+   * least settled state among the service's containers.
+   */
+  state: string;
+  /** `healthy`, `unhealthy`, `starting`, or null without a healthcheck. */
+  health: PsContainer["health"];
+  /** Exit code when the service's container has exited. */
+  exitCode: number | null;
+  /** Host ports its containers publish. */
+  ports: number[];
+}
+
+/** What a service's state means for "is the stack ready?". */
+export type ServiceVerdict = "ready" | "pending" | "failed";
+
+export function serviceVerdict(s: ServiceState): ServiceVerdict {
+  if (s.state === "running") {
+    if (s.health === "unhealthy") return "failed";
+    return s.health === "starting" ? "pending" : "ready";
+  }
+  // A one-shot service (a migration, a seed job) that finished cleanly is done.
+  if (s.state === "exited") return s.exitCode === 0 || s.exitCode === null ? "ready" : "failed";
+  if (s.state === "dead") return "failed";
+  // created (waiting for a dependency), restarting, paused, removing…
+  return "pending";
+}
+
+/** How settled a container state is: a service is described by its least settled container. */
+const STATE_ORDER = ["dead", "exited", "restarting", "created", "paused", "running"];
+
+/**
+ * The services `names` and everything they depend on, as `compose up
+ * <names>` brings them up — or null for "every service" (no names).
+ */
+export function serviceClosure(
+  services: Pick<ComposeService, "name" | "dependsOn">[],
+  names: readonly string[] | null | undefined,
+): Set<string> | null {
+  if (!names || names.length === 0) return null;
+  const byName = new Map(services.map((s) => [s.name, s]));
+  const out = new Set<string>();
+  const visit = (name: string) => {
+    if (out.has(name)) return;
+    out.add(name);
+    for (const dep of Object.keys(byName.get(name)?.dependsOn ?? {})) visit(dep);
+  };
+  names.forEach(visit);
+  return out;
+}
+
+/**
+ * The services of `project`, from a container listing (one-off `compose
+ * run` containers left out). With `only`, just those services: a stack
+ * started with a selection still has the stopped containers of the
+ * services left out, and their exit codes say nothing about this start.
+ */
+export function stackServices(
+  containers: PsContainer[],
+  project: string,
+  only: ReadonlySet<string> | null = null,
+): ServiceState[] {
+  const byService = new Map<string, ServiceState>();
+  for (const c of containers) {
+    if (c.project !== project || c.oneoff) continue;
+    const name = c.service ?? c.name;
+    if (only && !only.has(name)) continue;
+    const existing = byService.get(name);
+    if (!existing) {
+      byService.set(name, { service: name, state: c.state, health: c.health, exitCode: c.exitCode, ports: [...c.hostPorts] });
+      continue;
+    }
+    const rank = (state: string) => (STATE_ORDER.includes(state) ? STATE_ORDER.indexOf(state) : 0);
+    if (rank(c.state) < rank(existing.state)) {
+      existing.state = c.state;
+      existing.exitCode = c.exitCode;
+    }
+    if (c.health === "unhealthy" || (c.health === "starting" && existing.health !== "unhealthy")) {
+      existing.health = c.health;
+    } else if (existing.health === null) {
+      existing.health = c.health;
+    }
+    existing.ports = [...new Set([...existing.ports, ...c.hostPorts])];
+  }
+  return [...byService.values()].sort((a, b) => a.service.localeCompare(b.service));
+}
+
+/** `web: unhealthy`, `seed: exited (1)`, `api: starting`. */
+export function describeService(s: ServiceState): string {
+  if (s.state === "running") return `${s.service}: ${s.health ?? "running"}`;
+  if (s.state === "exited" && s.exitCode !== null) return `${s.service}: exited (${s.exitCode})`;
+  return `${s.service}: ${s.state}`;
+}
+
+export interface Readiness {
+  ready: boolean;
+  services: ServiceState[];
+  failed: ServiceState[];
+  pending: ServiceState[];
+}
+
+export function readiness(services: ServiceState[]): Readiness {
+  const failed = services.filter((s) => serviceVerdict(s) === "failed");
+  const pending = services.filter((s) => serviceVerdict(s) === "pending");
+  // A stack with no container at all has nothing left to wait for.
+  return { ready: failed.length === 0 && pending.length === 0, services, failed, pending };
+}
+
+export interface WaitOptions {
+  timeoutMs: number;
+  signal?: AbortSignal;
+  /** Called when the set of services still starting changes. */
+  onProgress?: (message: string) => void;
+  /** Lists the engine's containers (tests replace it). */
+  list?: () => PsContainer[];
+  pollMs?: number;
+  /** Judge only these services (see `stackServices`). */
+  only?: ReadonlySet<string> | null;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Wait until every service of the stack is ready: running (and healthy,
+ * where it has a healthcheck), or finished with exit code 0. Returns as
+ * soon as one has failed — unhealthy, or exited with an error — or when
+ * the time is up; the result says which services are not ready.
+ */
+export async function waitForStack(
+  engine: ComposeEngine,
+  project: string,
+  opts: WaitOptions,
+): Promise<Readiness & { timedOut: boolean }> {
+  const list = opts.list ?? (() => listContainers(engine));
+  const deadline = Date.now() + opts.timeoutMs;
+  let last = "";
+  for (;;) {
+    if (opts.signal?.aborted) throw new Error("Cancelled.");
+    let containers: PsContainer[];
+    try {
+      containers = list();
+    } catch (err) {
+      // The engine did not answer this once (a slow `ps`): ask again, unless the time is up.
+      if (Date.now() >= deadline) throw err;
+      await sleep(Math.min(opts.pollMs ?? 1000, Math.max(0, deadline - Date.now())));
+      continue;
+    }
+    const state = readiness(stackServices(containers, project, opts.only));
+    if (state.ready || state.failed.length > 0) return { ...state, timedOut: false };
+    const waiting = state.pending.map(describeService).join(", ");
+    if (waiting !== last) {
+      last = waiting;
+      opts.onProgress?.(waiting ? `Waiting for ${waiting}` : "Waiting for the stack's containers");
+    }
+    if (Date.now() >= deadline) return { ...state, timedOut: true };
+    await sleep(Math.min(opts.pollMs ?? 1000, Math.max(0, deadline - Date.now())));
+  }
+}
+
+export interface LogCall {
+  cwd: string;
+  env?: ComposeCallEnv;
+  signal?: AbortSignal;
+}
+
+/**
+ * The last lines each of `services` logged, as an indented block per
+ * service — what a person (or an agent) needs to see why a stack did not
+ * come up, without a second command. Empty when nothing could be read.
+ */
+export async function serviceLogTails(
+  engine: ComposeEngine,
+  project: string,
+  services: string[],
+  call: LogCall,
+  lines = 15,
+): Promise<string> {
+  const blocks: string[] = [];
+  for (const service of services.slice(0, 5)) {
+    try {
+      const result = await runAsync(
+        composeBin(engine),
+        composeArgs(engine, project, "logs", "--no-color", "--tail", String(lines), service),
+        { cwd: call.cwd, env: mergedEnv(call.env), signal: call.signal, timeoutMs: 20_000 },
+      );
+      const text = tailLines(`${result.stdout}\n${result.stderr}`.trim(), lines);
+      if (text) blocks.push(`--- ${service}: last ${lines} log lines ---\n${text}`);
+    } catch {
+      // No logs is not worth failing a diagnosis for.
+    }
+  }
+  return blocks.join("\n");
+}
+
+function mergedEnv(env: ComposeCallEnv | undefined): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...process.env, ...env };
+  for (const key of Object.keys(out)) if (out[key] === undefined) delete out[key];
+  return out;
+}
+
+/**
+ * Why a stack is not up, in a few lines: each service that failed or is
+ * still starting, then the failed ones' last log lines.
+ */
+export async function diagnoseStack(
+  engine: ComposeEngine,
+  project: string,
+  call: LogCall,
+  list: () => PsContainer[] = () => listContainers(engine),
+  only: ReadonlySet<string> | null = null,
+): Promise<string> {
+  let state: Readiness;
+  try {
+    state = readiness(stackServices(list(), project, only));
+  } catch {
+    return "";
+  }
+  const troubled = [...state.failed, ...state.pending];
+  if (troubled.length === 0) return "";
+  const summary = `Not ready: ${troubled.map(describeService).join(", ")}.`;
+  const logs = await serviceLogTails(engine, project, state.failed.map((s) => s.service), call);
+  return logs ? `${summary}\n${logs}` : summary;
+}

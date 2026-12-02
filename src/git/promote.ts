@@ -21,8 +21,9 @@ const ENV_TEMPLATES = new Set([
 ]);
 
 /**
- * Local env files are excluded from promote — wtc rewrites them with
- * per-worktree ports: `.env`, `.env.development`, `.env.local`, …
+ * Local env files: `.env`, `.env.development`, `.env.local`, … (not the
+ * templates). An untracked one is excluded from promote — wtc fills it
+ * with per-worktree ports.
  */
 export function isEnvFile(file: string): boolean {
   const base = path.posix.basename(file);
@@ -72,18 +73,30 @@ export function getTargetChangedFiles(targetRoot: string, mergeBase: string): st
  * names intact (otherwise `core.quotePath` turns `café.txt` into a quoted
  * escape that matches no file); `--no-renames` reports a rename as delete +
  * add so the old path is removed from the target too.
+ *
+ * Left out is what wtc itself put into the worktree, which is per-worktree
+ * and never the branch's work: untracked env files and untracked copies of
+ * the compose files (`excludes`), and every file in `managed` (the env
+ * files wtc recorded writing). A compose or env file the branch tracks is
+ * the branch's own — wtc never changes those — so its changes promote like
+ * any other file's.
  */
 export function getChangedFiles(
   targetRoot: string,
   wtPath: string,
   excludes: Set<string> = PROMOTE_EXCLUDES,
   mergeBase: string = getMergeBase(targetRoot, wtPath),
+  managed: ReadonlySet<string> = new Set(),
 ): string[] {
   const changed = gitPaths(wtPath, ["diff", "--name-only", "-z", "--no-renames", mergeBase, "--"]);
-  const untracked = gitPaths(wtPath, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const untracked = new Set(gitPaths(wtPath, ["ls-files", "--others", "--exclude-standard", "-z"]));
 
   const unique = [...new Set([...changed, ...untracked])];
-  return unique.filter((f) => !excludes.has(f) && !isEnvFile(f));
+  return unique.filter((f) => {
+    if (managed.has(f)) return false;
+    if (!untracked.has(f)) return true;
+    return !excludes.has(f) && !isEnvFile(f);
+  });
 }
 
 /**

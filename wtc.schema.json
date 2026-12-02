@@ -12,51 +12,193 @@
     },
     "sync": {
       "type": "array",
-      "description": "Extra repo-relative files or directories copied from the main worktree into each worktree on start. Entries that are absolute or escape the repository are skipped.",
-      "items": { "type": "string", "minLength": 1 },
-      "examples": [["nginx", "config/local.json"]]
+      "description": "Extra repo-relative files or directories copied from the main worktree into each worktree on every start, replacing what is there. Untracked files the stack reads (bind-mount sources, env_file entries, secret and config files) and the ones .worktreeinclude lists are copied by themselves where a worktree lacks them; list a path here to copy it every time, or when it is a large directory. Entries that are absolute or escape the repository are skipped.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "examples": [
+        [
+          "nginx",
+          "config/local.json"
+        ]
+      ]
     },
     "envFile": {
       "type": "string",
-      "description": "Env filename copied from the main worktree and injected with ports (root and selected workspaces). Must be a bare filename.",
+      "description": "Env filename copied from the main worktree and injected with ports (root and selected workspaces). Must be a bare filename. A file the worktree's branch tracks is never changed: its values go to <envFile>.local instead.",
       "default": ".env",
       "pattern": "^[^/\\\\]+$",
-      "examples": [".env.development"]
+      "examples": [
+        ".env.development"
+      ]
     },
     "workspaces": {
       "type": "array",
       "description": "Monorepo workspaces (package name, directory name, or repo-relative path) that also receive env copies and port injection.",
-      "items": { "type": "string", "minLength": 1 }
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "envOverrides": {
       "type": "object",
-      "description": "Extra variables written to the root env file. Values interpolate ${VAR} with allocated port variables and ${COMPOSE_PROJECT_NAME}.",
-      "additionalProperties": { "type": "string" },
-      "examples": [{ "VITE_API_URL": "http://localhost:${BACKEND_PORT}" }]
+      "description": "Extra variables written to the root env file. Values interpolate ${VAR} with the port variables (a hardcoded port goes by WTC_<SERVICE>_PORT, e.g. ${WTC_WEB_PORT}), the config's \"ports\", and ${COMPOSE_PROJECT_NAME}.",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "examples": [
+        {
+          "VITE_API_URL": "http://localhost:${BACKEND_PORT}",
+          "PUBLIC_URL": "https://localhost:${WTC_WEB_PORT}"
+        }
+      ]
     },
     "workspaceEnvOverrides": {
       "type": "object",
       "description": "Per-workspace variables, keyed by workspace package name, directory basename, or path. Same interpolation as envOverrides.",
       "additionalProperties": {
         "type": "object",
-        "additionalProperties": { "type": "string" }
+        "additionalProperties": {
+          "type": "string"
+        }
       }
     },
     "portStride": {
       "type": "integer",
       "minimum": 1,
       "default": 1,
-      "description": "Allocated port = 20000 + default port + worktree index × portStride. Raise it (e.g. 100) when default host ports are clustered."
+      "description": "Where a new port starts: 20000 + default port + worktree index × portStride. A port that is taken moves to the next free one by itself, and a stack keeps the ports it has, so this rarely needs setting."
     },
     "composeCommand": {
       "description": "Which compose tool to use instead of auto-detection (docker compose → podman compose → docker-compose → podman-compose; the first whose daemon answers wins). Repository config may only choose one of these four, so a cloned repository cannot make wtc run an arbitrary program. For a custom command (an absolute path, global flags such as --context, nerdctl, …) set the WTC_COMPOSE_COMMAND environment variable, which takes precedence.",
       "oneOf": [
-        { "type": "string", "enum": ["docker compose", "podman compose", "docker-compose", "podman-compose"] },
+        {
+          "type": "string",
+          "enum": [
+            "docker compose",
+            "podman compose",
+            "docker-compose",
+            "podman-compose"
+          ]
+        },
         {
           "type": "array",
-          "enum": [["docker", "compose"], ["podman", "compose"], ["docker-compose"], ["podman-compose"]]
+          "enum": [
+            [
+              "docker",
+              "compose"
+            ],
+            [
+              "podman",
+              "compose"
+            ],
+            [
+              "docker-compose"
+            ],
+            [
+              "podman-compose"
+            ]
+          ]
         }
       ]
+    },
+    "composeFile": {
+      "description": "The compose file, relative to the repository root, when it is not compose.yaml / compose.yml / docker-compose.yaml / docker-compose.yml at the root: one path, or several that compose merges in order (like -f a -f b). Without it, wtc also finds the single compose file in docker/, .docker/, compose/, deploy/, infra/ or .devcontainer/.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ],
+      "examples": [
+        "docker/compose.yml",
+        [
+          "docker-compose.yml",
+          "docker-compose.dev.yml"
+        ]
+      ]
+    },
+    "services": {
+      "type": "array",
+      "description": "Services start brings up by default, with whatever they depend on, instead of the whole stack. --service replaces it for a worktree (and is remembered); --all-services brings up everything.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "examples": [
+        [
+          "web",
+          "worker"
+        ]
+      ]
+    },
+    "shared": {
+      "type": "array",
+      "description": "Services a worktree stack does not run itself: it reaches the main worktree's instance under the same name. For heavy infrastructure worktrees can share (search, queues). Whatever such a service stores is shared too. They must be running in the main worktree. Needs Docker Compose 2.24.4 or newer.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "examples": [
+        [
+          "elasticsearch",
+          "kafka"
+        ]
+      ]
+    },
+    "seedVolumes": {
+      "description": "Named volumes copied from the main worktree's stack into a worktree stack the first time it starts, so it begins with the same data and caches: true for all of them, or their keys. Containers writing to a source volume are paused for the copy.",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ],
+      "default": false,
+      "examples": [
+        [
+          "postgres_data",
+          "bundle_cache"
+        ]
+      ]
+    },
+    "ports": {
+      "type": "object",
+      "description": "Host ports for processes that run outside compose (a dev server started on the host): variable → default port. Each worktree gets its own value, written to its env file and usable in envOverrides.",
+      "propertyNames": {
+        "pattern": "^[A-Z_][A-Z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      },
+      "examples": [
+        {
+          "PORT": 3000,
+          "VITE_PORT": 5173
+        }
+      ]
+    },
+    "rewriteEnvPorts": {
+      "type": "boolean",
+      "default": true,
+      "description": "Point localhost:<port> values (also 127.0.0.1, 0.0.0.0, [::1], host.docker.internal, *.localhost) in a worktree's env files at the worktree's own ports. Set false to leave env values as they are."
     }
   }
 }

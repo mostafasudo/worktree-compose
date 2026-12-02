@@ -19,6 +19,12 @@ export interface EnvTarget {
   envFileName: string;
   /** Per-target overrides; `${VAR}` interpolates allocated port values. */
   overrides?: Record<string, string>;
+  /**
+   * Compose reads this file by itself (the `.env` next to the compose
+   * file): it also gets the project name and compose file list, so a plain
+   * `docker compose` run from there addresses the worktree's stack.
+   */
+  compose?: boolean;
 }
 
 export function stripOverrideBlock(content: string): string {
@@ -49,6 +55,61 @@ export function resolveOverrideValue(
   return result;
 }
 
+/**
+ * `${VAR}` placeholders an override value still holds after interpolation
+ * that look like one of wtc's (`…_PORT`, `WTC_…`): most likely a typo or a
+ * port that has no variable. Anything else is left for the app to read.
+ */
+export function unresolvedPortVariables(value: string): string[] {
+  return [...value.matchAll(/\$\{([A-Z_][A-Z0-9_]*)\}/g)]
+    .map((m) => m[1])
+    .filter((name) => name.endsWith("_PORT") || name === "PORT" || name.startsWith("WTC_"));
+}
+
+/** Hosts under which a port published on this machine is reached. */
+const LOCAL_HOSTS =
+  "(?:[A-Za-z0-9-]+\\.)*localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\]|host\\.docker\\.internal";
+
+/**
+ * Point `localhost:<port>` at this worktree's stack: in every `KEY=value`
+ * line, a main-checkout host port after a local host name (`localhost` and
+ * its subdomains, `127.0.0.1`, `0.0.0.0`, `[::1]`, `host.docker.internal`)
+ * becomes the worktree's port. Comments and everything else stay as they are. Returns
+ * the new content and the keys whose value changed.
+ */
+export function rewriteHostPorts(
+  content: string,
+  allocations: PortAllocation[],
+  moved: ReadonlyMap<number, number> = new Map(),
+): { content: string; changed: Record<string, string> } {
+  const ports = new Map<string, number>();
+  // A port this stack held before and had to leave is as stale as the main checkout's.
+  for (const [from, to] of moved) ports.set(String(from), to);
+  for (const a of allocations) {
+    if (a.defaultPort !== a.port) ports.set(String(a.defaultPort), a.port);
+  }
+  const changed: Record<string, string> = {};
+  if (ports.size === 0) return { content, changed };
+  const hostPort = new RegExp(`(?<![A-Za-z0-9_.-])(${LOCAL_HOSTS}):(\\d+)(?!\\d)`, "g");
+  const lines = content.split("\n").map((line) => {
+    const m = /^([ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_.]*)[ \t]*=)(.*)$/.exec(line);
+    if (!m) return line;
+    const value = m[3].replace(hostPort, (whole, host: string, port: string) => {
+      const to = ports.get(port);
+      return to === undefined ? whole : `${host}:${to}`;
+    });
+    if (value === m[3]) return line;
+    changed[m[2]] = value;
+    return m[1] + value;
+  });
+  return { content: lines.join("\n"), changed };
+}
+
+/** `.env`, `.env.local`, `.env.development`… but not the templates (`.env.example`, `.env.sample`). */
+export function isLocalEnvFileName(name: string): boolean {
+  return /^\.env(\..+)?$/.test(name) && !/\.(example|sample|template|tpl|dist|defaults)$/i.test(name);
+}
+
 export interface InjectOptions {
   /** Compose project name; always available to overrides as `${COMPOSE_PROJECT_NAME}`. */
   projectName?: string;
@@ -71,6 +132,19 @@ export interface InjectOptions {
   root?: string;
   /** The pristine env source this file was copied from; never written, even via a hard link. */
   source?: string;
+  /**
+   * Further keys to write before the ports and overrides (which win on a
+   * clash): values of a tracked env file rewritten for this worktree.
+   */
+  extraEntries?: Record<string, string>;
+  /** Receives a warning for each `${VAR}` in an override that names no known variable. */
+  warnings?: string[];
+  /**
+   * Leave an `extraEntries` key alone when the file already sets it outside
+   * wtc's block: in a `.local` sibling the user's own value overrides the
+   * tracked file's, so the tracked file's rewritten value has no say.
+   */
+  extraOnlyIfAbsent?: boolean;
 }
 
 /** Name of the compose file list variable (runtime remapping). */
@@ -90,8 +164,8 @@ export function literalEnvValue(value: string): string {
  * All keys that should be written for a target: the project name and
  * compose file list (root target), allocated port variables, then the
  * target's overrides (already interpolated). Overrides win on key
- * conflicts. A remapped hardcoded port has no variable, so nothing is
- * written for it.
+ * conflicts. A remapped hardcoded port is written under its generated
+ * `WTC_<SERVICE>_PORT` name.
  */
 export function buildOverrideEntries(
   allocations: PortAllocation[],
@@ -106,16 +180,27 @@ export function buildOverrideEntries(
     values.set(PROJECT_NAME_VAR, opts.projectName);
   }
   if (opts.composeFile) entries[COMPOSE_FILE_VAR] = literalEnvValue(opts.composeFile);
+  Object.assign(entries, opts.extraEntries);
 
   for (const a of allocations) {
-    if (a.envVar === null) continue;
-    entries[a.envVar] = String(a.port);
-    values.set(a.envVar, a.port);
+    // A hardcoded port goes by a generated `WTC_…_PORT` name: it has no variable of its own.
+    const name = a.envVar ?? a.variable;
+    if (!name) continue;
+    entries[name] = String(a.port);
+    values.set(name, a.port);
   }
 
   if (overrides) {
     for (const [key, template] of Object.entries(overrides)) {
-      entries[key] = resolveOverrideValue(template, values);
+      const value = resolveOverrideValue(template, values);
+      const unknown = unresolvedPortVariables(value);
+      if (unknown.length > 0) {
+        opts.warnings?.push(
+          `Override ${key} uses ${unknown.map((u) => `\${${u}}`).join(", ")}, which wtc does not know: it is written as it is. ` +
+            `Known variables: ${[...values.keys()].map((k) => `\${${k}}`).join(", ") || "(none)"}.`,
+        );
+      }
+      entries[key] = value;
     }
   }
 
@@ -196,7 +281,14 @@ export function injectPortOverrides(
 
   content = stripOverrideBlock(content);
 
-  const entries = buildOverrideEntries(allocations, overrides, opts);
+  let extraEntries = opts.extraEntries;
+  if (extraEntries && opts.extraOnlyIfAbsent) {
+    const own = content;
+    extraEntries = Object.fromEntries(
+      Object.entries(extraEntries).filter(([key]) => !new RegExp(`^[ \\t]*(?:export[ \\t]+)?${escapeRegExp(key)}[ \\t]*=`, "m").test(own)),
+    );
+  }
+  const entries = buildOverrideEntries(allocations, overrides, { ...opts, extraEntries, warnings });
   const rewritten: string[] = [];
   const appended: Record<string, string> = {};
 
@@ -268,7 +360,8 @@ export function prepareEnvFile(
 ): string | null {
   const relDest = path.join(target.dir, target.envFileName);
   const source = findEnvSource(repoRoot, target);
-  if (!source && target.dir !== "") return null;
+  // Compose reads its `.env` whether or not the project has one: those targets always get a file.
+  if (!source && target.dir !== "" && !target.compose) return null;
 
   const label = `${target.label} env file ${relDest}`;
   const dest = prepareWritablePath(wtPath, relDest, warnings, { label });

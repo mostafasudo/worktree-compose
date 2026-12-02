@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../../src/mcp/server.js";
 import { addWorktree, commitAll, makeRepo, write } from "../helpers/git.js";
-import { installFakeEngine } from "../helpers/fake-engine.js";
+import { installFakeEngine, podmanContainer } from "../helpers/fake-engine.js";
 
 type Content = { text: string }[];
 
@@ -42,7 +42,10 @@ describe("MCP server", () => {
     expect(Object.keys(byName).sort()).toEqual([
       "wtc_clean",
       "wtc_doctor",
+      "wtc_down",
+      "wtc_exec",
       "wtc_list",
+      "wtc_logs",
       "wtc_promote",
       "wtc_prune",
       "wtc_restart",
@@ -59,7 +62,24 @@ describe("MCP server", () => {
     expect(byName.wtc_stop.description).toMatch(/compose stop/);
 
     const indices = (byName.wtc_start.inputSchema.properties as Record<string, { description?: string }>).indices;
-    expect(indices.description).toMatch(/branch names, or directory names/);
+    expect(indices.description).toMatch(/Omit for the worktree the server runs in/);
+    // Removing a stack deletes its data; reading logs changes nothing; a command in a
+    // container only touches the worktree's own stack.
+    expect(byName.wtc_down.annotations?.destructiveHint).toBe(true);
+    expect(byName.wtc_logs.annotations?.readOnlyHint).toBe(true);
+    expect(byName.wtc_exec.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(Object.keys(byName.wtc_start.inputSchema.properties ?? {}).sort()).toEqual([
+      "all",
+      "allServices",
+      "build",
+      "envFile",
+      "indices",
+      "seed",
+      "services",
+      "wait",
+      "waitTimeoutSeconds",
+      "workspaces",
+    ]);
     expect(Object.keys(byName.wtc_clean.inputSchema.properties ?? {}).sort()).toEqual([
       "dryRun",
       "force",
@@ -188,6 +208,127 @@ describe("MCP tools wired to core operations (fake engine)", () => {
     expect(result.isError).toBeFalsy();
     expect(engine.composeLog()).toEqual(["-p mcprepo-wt-1-feat-a up -d"]);
     expect(messages.length).toBeGreaterThan(0);
+  });
+
+  it("wtc_start returns the started stacks as JSON, and acts on the worktree the server runs in", async () => {
+    const a = addWorktree(root, base, "mcprepo-a", "feat-a");
+    addWorktree(root, base, "mcprepo-b", "feat-b");
+    process.chdir(a);
+    try {
+      const result = await call("wtc_start", { build: false });
+      expect(result.isError).toBe(false);
+      const started = JSON.parse(result.content[result.content.length - 1].text);
+      expect(started).toHaveLength(1);
+      expect(started[0]).toMatchObject({ index: 1, branch: "feat-a", path: a, project: "mcprepo-wt-1-feat-a", ready: true });
+      expect(Object.keys(started[0].ports)).toEqual(["WEB_PORT"]);
+      // Only its own stack: the other worktree is someone else's.
+      expect(engine.composeLog()).toEqual(["-p mcprepo-wt-1-feat-a up -d"]);
+
+      expect((await call("wtc_start", { build: false, all: true })).isError).toBe(false);
+      expect(engine.composeLog().slice(1)).toEqual(["-p mcprepo-wt-1-feat-a up -d", "-p mcprepo-wt-2-feat-b up -d"]);
+    } finally {
+      process.chdir(root);
+    }
+  });
+
+  it("wtc_start waits for the stack and fails with the reason when a service is not ready", async () => {
+    const a = addWorktree(root, base, "mcprepo-a", "feat-a");
+    engine.setContainers([
+      podmanContainer("mcprepo-wt-1-feat-a", "exited", a, { service: "web", status: "Exited (1) 2 seconds ago" }),
+    ]);
+    const failed = await call("wtc_start", { indices: ["feat-a"], build: false });
+    expect(failed.isError).toBe(true);
+    expect(failed.content.map((c) => c.text).join("\n")).toMatch(/started, but is not ready: web: exited \(1\)/);
+
+    // Without wait the same start succeeds: whether the services are healthy is then the caller's to check.
+    expect((await call("wtc_start", { indices: ["feat-a"], build: false, wait: false })).isError).toBe(false);
+  });
+
+  it("wtc_exec runs a command in the worktree's own stack and returns its output and exit code", async () => {
+    const a = addWorktree(root, base, "mcprepo-a", "feat-a");
+    engine.setComposeHook(`
+module.exports = (args) => {
+  if (!args.includes("exec")) return;
+  console.log("ran: " + args.join(" "));
+  console.error("a warning on stderr");
+  if (args.includes("fail")) process.exit(3);
+};`);
+    const ok = await call("wtc_exec", { worktree: "feat-a", service: "web", command: ["bin/test", "--fast"] });
+    expect(ok.isError).toBe(false);
+    const text = ok.content.map((c) => c.text).join("\n");
+    expect(text).toContain("mcprepo-wt-1-feat-a web: exit code 0");
+    expect(text).toContain("ran: -p mcprepo-wt-1-feat-a exec -T web bin/test --fast");
+    expect(text).toContain("a warning on stderr");
+
+    process.chdir(a);
+    try {
+      const failed = await call("wtc_exec", { service: "web", command: ["fail"] });
+      expect(failed.isError).toBe(true);
+      expect(failed.content.map((c) => c.text).join("\n")).toContain("web: exit code 3");
+    } finally {
+      process.chdir(root);
+    }
+
+    // From the main checkout there is no "current" stack: it must be named.
+    const unnamed = await call("wtc_exec", { service: "web", command: ["true"] });
+    expect(unnamed.isError).toBe(true);
+    expect(unnamed.content.map((c) => c.text).join("\n")).toMatch(/Not inside a worktree: say which stack with --worktree/);
+  });
+
+  it("wtc_logs returns the end of the stack's logs", async () => {
+    addWorktree(root, base, "mcprepo-a", "feat-a");
+    engine.setComposeHook(`
+module.exports = (args) => {
+  if (args.includes("logs")) console.log("web-1  | listening\\nargs: " + args.join(" "));
+};`);
+    const result = await call("wtc_logs", { worktree: 1, services: ["web"], tail: 20, since: "10m" });
+    expect(result.isError).toBe(false);
+    const text = result.content.map((c) => c.text).join("\n");
+    expect(text).toContain("web-1  | listening");
+    expect(text).toContain("args: -p mcprepo-wt-1-feat-a logs --no-color --tail 20 --since 10m web");
+  });
+
+  it("wtc_logs writes nothing, and a service name is never taken for an option", async () => {
+    addWorktree(root, base, "mcprepo-a", "feat-a");
+    const result = await call("wtc_logs", { worktree: "feat-a" });
+    expect(result.isError).toBe(false);
+    // Read-only: no registry, no worktree id.
+    expect(fs.existsSync(path.join(root, ".git/wtc"))).toBe(false);
+
+    const injected = await call("wtc_logs", { worktree: "feat-a", services: ["--follow"] });
+    expect(injected.isError).toBe(true);
+    expect(injected.content.map((c) => c.text).join("\n")).toMatch(/Invalid service name "--follow"/);
+    const exec = await call("wtc_exec", { worktree: "feat-a", service: "--privileged", command: ["id"] });
+    expect(exec.isError).toBe(true);
+    expect(engine.composeLog().filter((l) => l.includes("exec"))).toEqual([]);
+  });
+
+  it("wtc_down removes one stack; from the main checkout it must be named", async () => {
+    addWorktree(root, base, "mcprepo-a", "feat-a");
+    addWorktree(root, base, "mcprepo-b", "feat-b");
+    expect((await call("wtc_start", { build: false })).isError).toBe(false);
+    const before = engine.composeLog().length;
+
+    const unnamed = await call("wtc_down");
+    expect(unnamed.isError).toBe(true);
+    expect(unnamed.content.map((c) => c.text).join("\n")).toMatch(/Name the worktrees whose stack to remove/);
+
+    expect((await call("wtc_down", { indices: ["feat-b"] })).isError).toBe(false);
+    expect(engine.composeLog().slice(before)).toEqual(["-p mcprepo-wt-2-feat-b down -v --remove-orphans"]);
+  });
+
+  it("wtc_list can be limited to one worktree, and lists its services", async () => {
+    addWorktree(root, base, "mcprepo-a", "feat-a");
+    addWorktree(root, base, "mcprepo-b", "feat-b");
+    const result = await call("wtc_list", { indices: ["feat-b"] });
+    const rows = JSON.parse(result.content[0].text);
+    expect(rows.map((r: { branch: string }) => r.branch)).toEqual(["feat-b"]);
+    expect(rows[0].services.map((s: { name: string; state: string }) => [s.name, s.state])).toEqual([
+      ["web", "down"],
+      ["cache", "down"],
+    ]);
+    const [port] = rows[0].services[0].ports;
+    expect(port).toEqual({ host: rows[0].ports.WEB_PORT, container: 80, url: `http://localhost:${rows[0].ports.WEB_PORT}` });
   });
 
   it("wtc_stop / wtc_clean return isError when compose fails", async () => {

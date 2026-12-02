@@ -14,7 +14,13 @@ import { resetRemapProbeCache } from "../../src/compose/override.js";
  */
 export function installFakeEngine(dir: string): {
   setContainers: (containers: unknown[]) => void;
+  /** What `volume ls --format json` prints. */
+  setVolumes: (volumes: unknown[]) => void;
+  /** What `network ls --format json` prints. */
+  setNetworks: (networks: unknown[]) => void;
   composeLog: () => string[];
+  /** Every other call to the container CLI that changes or inspects something (`network connect`, `volume create`, `run`…). */
+  cliLog: () => string[];
   /** Make every compose call fail (true) or succeed again (false). */
   failCompose: (fail: boolean) => void;
   /**
@@ -34,9 +40,16 @@ const fs = require("fs");
 const path = require("path");
 const dir = ${JSON.stringify(dir)};
 const args = process.argv.slice(2);
+if (args[0] !== "compose" && args[0] !== "info" && args[0] !== "version" && !(args[0] === "ps" && args.includes("json"))) {
+  fs.appendFileSync(path.join(dir, "cli.log"), args.join(" ") + "\\n");
+}
 if (args[0] === "ps") {
   if (args.includes("-q")) process.exit(0);
+  if (args.includes("--format") && !args.includes("json")) process.exit(0);
   const file = path.join(dir, "ps.json");
+  process.stdout.write(fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "[]");
+} else if (args[0] === "volume" && args[1] === "ls") {
+  const file = path.join(dir, "volumes.json");
   process.stdout.write(fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "[]");
 } else if (args[0] === "compose") {
   if (args[1] === "version") { console.log("podman-compose version 1.0.0-fake"); process.exit(0); }
@@ -47,8 +60,9 @@ if (args[0] === "ps") {
     console.error("Error: fake compose failure");
     process.exit(1);
   }
-} else if ((args[0] === "network" || args[0] === "volume") && args[1] === "ls") {
-  process.stdout.write("[]");
+} else if (args[0] === "network" && args[1] === "ls") {
+  const file = path.join(dir, "networks.json");
+  process.stdout.write(args.includes("json") ? (fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "[]") : "");
 } else if (args[0] === "info" || args[0] === "version") {
   console.log("fake");
 }
@@ -66,6 +80,12 @@ if (args[0] === "ps") {
   return {
     setContainers: (containers) =>
       fs.writeFileSync(path.join(dir, "ps.json"), JSON.stringify(containers)),
+    setVolumes: (volumes) => fs.writeFileSync(path.join(dir, "volumes.json"), JSON.stringify(volumes)),
+    setNetworks: (networks) => fs.writeFileSync(path.join(dir, "networks.json"), JSON.stringify(networks)),
+    cliLog: () => {
+      const file = path.join(dir, "cli.log");
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf-8").trim().split("\n").filter(Boolean) : [];
+    },
     // The remap engine probe (`-p wtc-remap-probe config`) is setup, not an operation.
     composeLog: () => {
       const file = path.join(dir, "compose.log");
@@ -93,15 +113,55 @@ if (args[0] === "ps") {
   };
 }
 
-export function podmanContainer(project: string, state: string, workingDir?: string): unknown {
+export function podmanContainer(
+  project: string,
+  state: string,
+  workingDir?: string,
+  extra: { service?: string; status?: string; ports?: number[]; exitCode?: number } = {},
+): unknown {
+  const service = extra.service ?? "svc";
   return {
     Id: Math.random().toString(16).slice(2),
-    Names: [`${project}_svc_1`],
+    Names: [`${project}_${service}_1`],
     State: state,
+    ...(extra.status ? { Status: extra.status } : {}),
+    ...(extra.exitCode !== undefined ? { ExitCode: extra.exitCode } : {}),
+    ...(extra.ports ? { Ports: extra.ports.map((p) => ({ host_port: p, container_port: 80, range: 1, protocol: "tcp" })) } : {}),
     Labels: {
       "io.podman.compose.project": project,
       "com.docker.compose.project": project,
+      ...(extra.service ? { "com.docker.compose.service": extra.service } : {}),
       ...(workingDir ? { "com.docker.compose.project.working_dir": workingDir } : {}),
     },
   };
+}
+
+/**
+ * Compose hook for the fake engine: answers the remap probe like an engine
+ * that applies `!override` / `!reset`, and appends every other compose call
+ * to `<base>/calls.log` with the COMPOSE_FILE it ran with.
+ */
+export function remapHook(base: string): string {
+  return `
+const fs = require("fs");
+module.exports = (args) => {
+  if (args.includes("config")) {
+    process.stdout.write('services:\\n  probe:\\n    image: x\\n    ports:\\n    - "2:1"\\n');
+    return;
+  }
+  fs.appendFileSync(${JSON.stringify(path.join(base, "calls.log"))},
+    JSON.stringify({
+      args: args.join(" "),
+      composeFile: process.env.COMPOSE_FILE || null,
+      env: Object.fromEntries(Object.entries(process.env).filter(([k]) => /_PORT$|^PORT$|^COMPOSE_PROJECT_NAME$/.test(k))),
+    }) + "\\n");
+};
+`;
+}
+
+/** The compose calls `remapHook` recorded. */
+export function recordedCalls(base: string): { args: string; composeFile: string | null; env: Record<string, string> }[] {
+  const file = path.join(base, "calls.log");
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, "utf-8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
 }

@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { getDockerfiles, syncWorktreeFiles } from "../../src/sync/files.js";
+import { getDockerfiles, syncWorktreeFiles, trackedPaths } from "../../src/sync/files.js";
+import { git } from "../helpers/git.js";
 import type { ComposeFile } from "../../src/compose/types.js";
 
 function write(dir: string, rel: string, contents: string): string {
@@ -32,6 +33,9 @@ describe("syncWorktreeFiles", () => {
     wtPath = path.join(base, "wt");
     fs.mkdirSync(wtPath, { recursive: true });
     write(repoRoot, "compose.yaml", "services: {}\n");
+    // Nothing is tracked in either: every file is a local one, which sync brings over.
+    git(repoRoot, "init", "-q");
+    git(wtPath, "init", "-q");
   });
 
   afterEach(() => {
@@ -42,7 +46,7 @@ describe("syncWorktreeFiles", () => {
     write(base, "secret.txt", "top secret\n");
     write(repoRoot, "config/app.json", "{}\n");
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), [
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), [
       "../secret.txt",
       path.join(base, "secret.txt"),
       "config",
@@ -51,7 +55,7 @@ describe("syncWorktreeFiles", () => {
     expect(warnings).toHaveLength(2);
     expect(warnings[0]).toMatch(/Skipping sync entry "..\/secret.txt"/);
     expect(fs.existsSync(path.join(base, "secret.txt"))).toBe(true);
-    expect(fs.readdirSync(wtPath).sort()).toEqual(["compose.yaml", "config"]);
+    expect(fs.readdirSync(wtPath).filter((f) => f !== ".git").sort()).toEqual(["compose.yaml", "config"]);
     expect(fs.existsSync(path.join(wtPath, "config/app.json"))).toBe(true);
   });
 
@@ -123,6 +127,8 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.mkdirSync(wtPath, { recursive: true });
     write(repoRoot, "compose.yaml", "services: {}\n");
     write(base, "datasets/big.csv", "1,2\n");
+    git(repoRoot, "init", "-q");
+    git(wtPath, "init", "-q");
   });
 
   afterEach(() => {
@@ -133,7 +139,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.symlinkSync("../datasets", path.join(repoRoot, "data"));
     write(wtPath, "data/fixtures.json", "{}\n");
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"]);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"]);
 
     expect(fs.lstatSync(path.join(wtPath, "data")).isDirectory()).toBe(true);
     expect(fs.readFileSync(path.join(wtPath, "data/fixtures.json"), "utf-8")).toBe("{}\n");
@@ -145,7 +151,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.symlinkSync("real", path.join(repoRoot, "config/local"));
     write(wtPath, "config/local/mine.conf", "mine\n");
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["config"]);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["config"]);
 
     expect(fs.readFileSync(path.join(wtPath, "config/local/mine.conf"), "utf-8")).toBe("mine\n");
     expect(warnings.join("\n")).toMatch(/Skipping sync of config\/local/);
@@ -156,7 +162,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.symlinkSync("../old", path.join(wtPath, "data"));
     syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"]);
     expect(fs.readlinkSync(path.join(wtPath, "data"))).toBe("../datasets");
-    expect(syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"])).toEqual([]);
+    expect(syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"]).warnings).toEqual([]);
   });
 
   it("does not write through a symlinked directory in the worktree", () => {
@@ -166,7 +172,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.mkdirSync(path.join(base, "outside"));
     fs.symlinkSync("../outside", path.join(wtPath, "infra"));
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, file);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, file);
 
     expect(fs.readdirSync(path.join(base, "outside"))).toEqual([]);
     expect(warnings.join("\n")).toMatch(/Skipped sync of infra\/db\.yml: it resolves outside the worktree/);
@@ -175,7 +181,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
   it("replaces a regular file with main's symlink (unlink, never recursive)", () => {
     fs.symlinkSync("../datasets", path.join(repoRoot, "data"));
     write(wtPath, "data", "a file\n");
-    expect(syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"])).toEqual([]);
+    expect(syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["data"]).warnings).toEqual([]);
     expect(fs.readlinkSync(path.join(wtPath, "data"))).toBe("../datasets");
   });
 
@@ -185,7 +191,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.mkdirSync(path.join(base, "outside"));
     fs.symlinkSync("../outside", path.join(wtPath, "config"));
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["config"]);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, composeFile(repoRoot), ["config"]);
 
     expect(fs.readdirSync(path.join(base, "outside"))).toEqual([]);
     // The worktree's own link is replaced by a real directory, not followed.
@@ -206,7 +212,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     fs.mkdirSync(path.join(wtPath, "packages/web"), { recursive: true });
     fs.symlinkSync("packages/web", path.join(wtPath, "web"));
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, file);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, file);
 
     expect(fs.readdirSync(path.join(base, "outside"))).toEqual([]);
     expect(warnings.join("\n")).toMatch(/Skipped sync of api\/Dockerfile: it resolves outside the worktree/);
@@ -219,7 +225,7 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
     file.sourceFiles.push(path.join(repoRoot, "infra/db.yml"));
     fs.symlinkSync(path.join(base, "later"), path.join(wtPath, "infra"));
 
-    const warnings = syncWorktreeFiles(repoRoot, wtPath, file);
+    const { warnings } = syncWorktreeFiles(repoRoot, wtPath, file);
 
     expect(fs.existsSync(path.join(base, "later"))).toBe(false);
     expect(warnings.join("\n")).toMatch(/Skipped sync of infra\/db\.yml/);
@@ -228,8 +234,48 @@ describe("syncWorktreeFiles never destroys or writes through worktree directorie
   it("never copies the main checkout onto itself", () => {
     write(repoRoot, "config/app.json", "{}\n");
     const before = fs.readdirSync(repoRoot).sort();
-    const warnings = syncWorktreeFiles(repoRoot, repoRoot, composeFile(repoRoot), ["config"]);
+    const { warnings } = syncWorktreeFiles(repoRoot, repoRoot, composeFile(repoRoot), ["config"]);
     expect(warnings.join("\n")).toMatch(/is the main checkout itself/);
     expect(fs.readdirSync(repoRoot).sort()).toEqual(before);
+  });
+});
+
+describe("which files a checkout tracks", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "wtc-tracked-")));
+    git(dir, "init", "-q");
+    write(dir, "Dockerfile.dev", "FROM node\n");
+    write(dir, "docker/app/Dockerfile", "FROM node\n");
+    write(dir, "local.env", "A=1\n");
+    git(dir, "add", "Dockerfile.dev", "docker");
+    git(dir, "commit", "-q", "-m", "files");
+  });
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("lists tracked files and the tracked files under a directory, not untracked ones", () => {
+    const tracked = trackedPaths(dir, ["Dockerfile.dev", "docker", "local.env", "missing.txt"])!;
+    expect(tracked.has("Dockerfile.dev")).toBe(true);
+    expect(tracked.has(path.join("docker", "app", "Dockerfile"))).toBe(true);
+    expect(tracked.has("local.env")).toBe(false);
+    expect(tracked.has("missing.txt")).toBe(false);
+  });
+
+  it("is null where git cannot be asked", () => {
+    const plain = fs.mkdtempSync(path.join(os.tmpdir(), "wtc-plain-"));
+    try {
+      expect(trackedPaths(plain, ["a"])).toBeNull();
+    } finally {
+      fs.rmSync(plain, { recursive: true, force: true });
+    }
+  });
+
+  it("knows a tracked file under the other spelling a case-insensitive filesystem allows", () => {
+    const insensitive = fs.existsSync(path.join(dir, "dockerfile.DEV"));
+    const tracked = trackedPaths(dir, ["dockerfile.dev"])!;
+    // Where `dockerfile.dev` IS `Dockerfile.dev`, a compose file that spells it that way names the tracked file.
+    expect(tracked.has("dockerfile.dev")).toBe(insensitive);
   });
 });

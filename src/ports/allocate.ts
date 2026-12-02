@@ -1,3 +1,4 @@
+import { suggestEnvVars } from "./extract.js";
 import type { PortMapping, PortAllocation } from "./types.js";
 
 const BASE_OFFSET = 20000;
@@ -102,6 +103,113 @@ export function allocateWorktreePorts(
 }
 
 /**
+ * How a mapping's port is keyed in the registry and named in output: its
+ * variable, or `<service>:<default port>` for a hardcoded host port.
+ */
+export function mappingLabel(m: Pick<PortMapping, "envVar" | "serviceName" | "defaultPort">): string {
+  return m.envVar ?? `${m.serviceName}:${m.defaultPort}`;
+}
+
+/** Prefix of the variables wtc generates for hardcoded ports. */
+export const GENERATED_VAR_PREFIX = "WTC_";
+
+/**
+ * The name each allocatable mapping's port goes by in env values: its
+ * compose variable, or `WTC_<SERVICE>_PORT` (`WTC_<SERVICE>_<CONTAINER>_PORT`
+ * for a service's further ports) for a hardcoded one. The prefix keeps a
+ * generated name from ever shadowing a variable the project uses for
+ * something else, such as an in-container `REDIS_PORT`.
+ */
+export function portVariables(mappings: PortMapping[]): Map<PortMapping, string> {
+  const out = new Map<PortMapping, string>();
+  const suggested = suggestEnvVars(mappings);
+  for (const m of mappings) {
+    out.set(m, m.envVar ?? `${GENERATED_VAR_PREFIX}${suggested.get(m)}`);
+  }
+  return out;
+}
+
+export interface ResolvePortsOptions {
+  /** Ports this worktree's stack already holds, by label (the registry). */
+  recorded?: Record<string, number>;
+  /**
+   * Host ports nothing may be allocated on: the ports other worktrees hold,
+   * ports this stack keeps as written, and ports found busy on the host.
+   */
+  taken?: ReadonlySet<number>;
+}
+
+/**
+ * Ports for one worktree's stack. A port the worktree already holds stays.
+ * Every other mapping starts from `20000 + default + index × stride` and,
+ * when that port is taken (by another worktree, another mapping of this
+ * stack, or the host), moves up to the next free one — so clustered default
+ * ports, a second repository on the same formula, or a busy host port never
+ * make two stacks collide. A hardcoded port with nowhere to move gets no
+ * allocation and stays as written; a variable's port that cannot be
+ * allocated throws.
+ */
+export function resolveWorktreePorts(
+  mappings: PortMapping[],
+  worktreeIndex: number,
+  portStride: number = 1,
+  remapped: PortMapping[] = [],
+  opts: ResolvePortsOptions = {},
+): PortAllocation[] {
+  const list = allocatableMappings(mappings, remapped);
+  const variables = portVariables(mappings);
+  const used = new Set<number>(opts.taken ?? []);
+  const chosen = new Map<PortMapping, number>();
+
+  for (const m of list) {
+    const port = opts.recorded?.[mappingLabel(m)];
+    if (port === undefined || used.has(port)) continue;
+    chosen.set(m, port);
+    used.add(port);
+  }
+
+  // Formula ports first, so one busy port does not push its neighbours off theirs.
+  const pending: { mapping: PortMapping; from: number }[] = [];
+  for (const m of list) {
+    if (chosen.has(m)) continue;
+    const port = allocateOrKeep(m, worktreeIndex, portStride);
+    if (port === null) continue;
+    if (used.has(port)) {
+      pending.push({ mapping: m, from: port });
+    } else {
+      chosen.set(m, port);
+      used.add(port);
+    }
+  }
+  for (const { mapping, from } of pending) {
+    let port = from + 1;
+    while (port <= 65535 && used.has(port)) port++;
+    if (port > 65535) {
+      if (mapping.envVar === null) continue;
+      throw new Error(
+        `Cannot allocate a free port for ${mapping.envVar} (default ${mapping.defaultPort}) at worktree index ${worktreeIndex}: every port from ${from} to 65535 is taken.`,
+      );
+    }
+    chosen.set(mapping, port);
+    used.add(port);
+  }
+
+  return list.flatMap((m) => {
+    const port = chosen.get(m);
+    return port === undefined
+      ? []
+      : [{
+          serviceName: m.serviceName,
+          envVar: m.envVar,
+          port,
+          containerPort: m.containerPort,
+          defaultPort: m.defaultPort,
+          variable: variables.get(m),
+        }];
+  });
+}
+
+/**
  * Environment variables for a `docker compose` invocation so `${VAR}`
  * interpolation resolves to the allocated ports. Shell environment values take
  * precedence over `.env` files, which makes this independent of the configured
@@ -113,7 +221,10 @@ export function allocationEnv(
   allocations: PortAllocation[],
 ): Record<string, string> {
   return Object.fromEntries(
-    allocations.flatMap((a) => (a.envVar === null ? [] : [[a.envVar, String(a.port)]])),
+    allocations.flatMap((a) => {
+      const name = a.envVar ?? a.variable;
+      return name ? [[name, String(a.port)]] : [];
+    }),
   );
 }
 
@@ -129,82 +240,4 @@ export function portLabel(a: PortAllocation): string {
 /** `{ label: port }` for output. */
 export function portsByLabel(allocations: PortAllocation[]): Record<string, number> {
   return Object.fromEntries(allocations.map((a) => [portLabel(a), a.port]));
-}
-
-export interface PortCollisionParty {
-  worktreeIndex: number;
-  serviceName: string;
-}
-
-export interface PortCollision {
-  port: number;
-  a: PortCollisionParty;
-  b: PortCollisionParty;
-}
-
-/**
- * Detect cross-worktree port collisions for a given stride. `worktrees` is
- * either a count (indices 1..n) or the exact indices in use — persistent
- * indices can have gaps (e.g. 2, 3, 7), and only the ones actually assigned
- * can collide. Returns one entry per colliding allocation.
- */
-export function detectCrossWorktreeCollisions(
-  mappings: PortMapping[],
-  portStride: number,
-  worktrees: number | number[],
-  remapped: PortMapping[] = [],
-): PortCollision[] {
-  const overridable = allocatableMappings(mappings, remapped);
-  const seen = new Map<number, PortCollisionParty>();
-  const collisions: PortCollision[] = [];
-  const indices = Array.isArray(worktrees)
-    ? [...new Set(worktrees)].sort((a, b) => a - b)
-    : Array.from({ length: worktrees }, (_, i) => i + 1);
-
-  for (const w of indices) {
-    for (const m of overridable) {
-      const port = allocateOrKeep(m, w, portStride);
-      if (port === null) continue;
-      const prev = seen.get(port);
-      if (prev) {
-        collisions.push({
-          port,
-          a: prev,
-          b: { worktreeIndex: w, serviceName: m.serviceName },
-        });
-      } else {
-        seen.set(port, { worktreeIndex: w, serviceName: m.serviceName });
-      }
-    }
-  }
-
-  return collisions;
-}
-
-const STRIDE_SEARCH_CAP = 4096;
-
-/**
- * Smallest portStride that is collision-free across a generous worktree
- * horizon (so the suggestion survives adding more worktrees). Returns -1 if
- * no stride within the search cap works — which signals duplicate default
- * ports within a worktree, a case the per-worktree dedup guard already rejects.
- */
-export function recommendPortStride(
-  mappings: PortMapping[],
-  worktreeCount: number,
-  remapped: PortMapping[] = [],
-): number {
-  const horizon = Math.max(worktreeCount, 100);
-  for (let s = 1; s <= STRIDE_SEARCH_CAP; s++) {
-    try {
-      if (detectCrossWorktreeCollisions(mappings, s, horizon, remapped).length === 0) {
-        return s;
-      }
-    } catch {
-      // This stride overflows the valid range at the chosen horizon; it could
-      // not be used safely anyway, so skip it and try the next one.
-      continue;
-    }
-  }
-  return -1;
 }

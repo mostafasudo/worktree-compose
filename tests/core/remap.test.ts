@@ -55,6 +55,15 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
   let engine: ReturnType<typeof installFakeEngine>;
   let savedComposeFile: string | undefined;
   const project = "remaprepo-wt-1-feat";
+  /**
+   * The same compose file in the main checkout and in the worktree: a
+   * worktree runs its own compose file, so a change only in the main
+   * checkout's would not reach it.
+   */
+  const setCompose = (content: string) => {
+    write(root, "compose.yaml", content);
+    write(wt, "compose.yaml", content);
+  };
 
   beforeEach(() => {
     savedComposeFile = process.env.COMPOSE_FILE;
@@ -110,7 +119,8 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     expect(env).toContain(`COMPOSE_FILE='${composeFile}'\n`);
     expect(env).toContain(`COMPOSE_PROJECT_NAME=${project}\n`);
     expect(env).toContain("API_PORT=23001\n");
-    expect(env).not.toMatch(/WEB/);
+    // A hardcoded port has no variable of its own: it goes by a generated name.
+    expect(env).toContain("WTC_WEB_PORT=28081\n");
 
     expect(fs.readFileSync(path.join(root, "compose.yaml"), "utf-8")).toBe(COMPOSE);
     expect(fs.readFileSync(path.join(wt, "compose.yaml"), "utf-8")).toBe(COMPOSE);
@@ -199,7 +209,7 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, { live: false, cwd: root });
     expect(fs.existsSync(override())).toBe(true);
 
-    write(root, "compose.yaml", 'services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n');
+    setCompose('services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n');
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, { live: false, cwd: root });
 
     expect(fs.existsSync(override())).toBe(false);
@@ -240,7 +250,7 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, { live: false, cwd: root });
     // direnv exported the worktree's .env; then the hardcoded settings were fixed.
     process.env.COMPOSE_FILE = /^COMPOSE_FILE='(.*)'$/m.exec(fs.readFileSync(path.join(wt, ".env"), "utf-8"))![1];
-    write(root, "compose.yaml", 'services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n');
+    setCompose('services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n');
 
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, { live: false, cwd: wt });
 
@@ -292,7 +302,7 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
 
   it("starts with a hardcoded port that has nowhere to move, leaving it as it is", async () => {
     engine.setComposeHook(remapHook(base));
-    write(root, "compose.yaml", COMPOSE + '  edge:\n    image: x\n    ports:\n      - "65500:65500"\n');
+    setCompose(COMPOSE + '  edge:\n    image: x\n    ports:\n      - "65500:65500"\n');
     const reporter = new CollectingReporter();
 
     const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, { live: false, cwd: root });
@@ -313,20 +323,19 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     expect(list.rows[0].ports).toEqual({ API_PORT: 23001 });
   });
 
-  it("leaves a hardcoded port alone when its new port is one the stack keeps (a range)", async () => {
+  it("moves a hardcoded port past the ports the stack keeps as written (a range)", async () => {
     engine.setComposeHook(remapHook(base));
-    write(root, "compose.yaml", COMPOSE + '  rtp:\n    image: x\n    ports:\n      - "28081-28082:81-82"\n');
+    setCompose(COMPOSE + '  rtp:\n    image: x\n    ports:\n      - "28081-28082:81-82"\n');
     const reporter = new CollectingReporter();
 
     const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, { live: false, cwd: root });
 
-    expect(result.started[0].ports).toEqual({ API_PORT: 23001 });
+    // 8080 would land on 28081, inside the range the stack publishes as it is: the next free port instead.
+    expect(result.started[0].ports).toEqual({ API_PORT: 23001, "web:8080": 28083 });
     const yaml = fs.readFileSync(override(), "utf-8");
-    expect(yaml).not.toContain("ports:");
-    expect(yaml).toContain("container_name: !reset null");
-    expect(reporter.lines).toContain(
-      '⚠ Service "web": hardcoded host port 8080 would move to 28081, which this stack already publishes, so it stays 8080.',
-    );
+    expect(yaml).toContain('- "28083:80"');
+    expect(yaml).not.toContain("28081");
+    expect(reporter.lines.filter((l) => l.includes("stays"))).toEqual([]);
   });
 
   it("leaves a stack alone whose worktree .env sets another COMPOSE_PATH_SEPARATOR", async () => {
@@ -343,27 +352,26 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     );
   });
 
-  it("leaves a port alone when another port staying blocks its move (cascading)", async () => {
+  it("moves each hardcoded port to a port nothing in the stack publishes", async () => {
     engine.setComposeHook(remapHook(base));
-    write(root, "compose.yaml", 'services:\n  x:\n    image: x\n    ports:\n      - "28080:80"\n      - "8079:81"\n      - "48081-48082:82-83"\n');
+    setCompose('services:\n  x:\n    image: x\n    ports:\n      - "28080:80"\n      - "8079:81"\n      - "48081-48082:82-83"\n');
     const reporter = new CollectingReporter();
 
     const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, { live: false, cwd: root });
 
-    expect(result.started[0].ports).toEqual({});
-    expect(fs.existsSync(override())).toBe(false);
-    expect(reporter.lines).toContain(
-      '⚠ Service "x": hardcoded host port 28080 would move to 48081, which this stack already publishes, so it stays 28080.',
-    );
-    expect(reporter.lines).toContain(
-      '⚠ Service "x": hardcoded host port 8079 would move to 28080, which this stack already publishes, so it stays 8079.',
-    );
+    // 28080 would land on 48081 (in the kept range): 48083. 8079 takes 28080, which 28080 has left.
+    expect(result.started[0].ports).toEqual({ "x:28080": 48083, "x:8079": 28080 });
+    const yaml = fs.readFileSync(override(), "utf-8");
+    expect(yaml).toContain('- "48083:80"');
+    expect(yaml).toContain('- "28080:81"');
+    expect(yaml).toContain('- "48081-48082:82-83"');
   });
 
   it("doctor reports a port that can move in one worktree but not in another", async () => {
     engine.setComposeHook(remapHook(base));
-    write(root, "compose.yaml", 'services:\n  edge:\n    image: x\n    ports:\n      - "65400:65400"\n');
-    addWorktree(root, base, "remaprepo-two", "two");
+    setCompose('services:\n  edge:\n    image: x\n    ports:\n      - "65400:65400"\n');
+    const two = addWorktree(root, base, "remaprepo-two", "two");
+    write(two, "compose.yaml", fs.readFileSync(path.join(root, "compose.yaml"), "utf-8"));
 
     const report = await doctor({ live: false, cwd: root });
 
@@ -401,21 +409,19 @@ describe("runtime remapping of hardcoded ports and container_name (fake engine)"
     expect(fs.existsSync(override())).toBe(true);
   });
 
-  it("leaves a hardcoded port alone when its port is a variable's that the stack already publishes", async () => {
+  it("moves a variable's port, and the hardcoded port that shares it, past a range the stack keeps", async () => {
     engine.setComposeHook(remapHook(base));
-    write(
-      root,
-      "compose.yaml",
+    setCompose(
       'services:\n  x:\n    image: x\n    ports:\n      - "${PORT:-8080}:80/tcp"\n      - "8080:80/udp"\n      - "28081-28082:81-82/udp"\n',
     );
     const reporter = new CollectingReporter();
 
     const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, { live: false, cwd: root });
 
-    expect(result.started[0].ports).toEqual({ PORT: 28081 });
-    expect(fs.existsSync(override())).toBe(false);
-    expect(reporter.lines).toContain(
-      '⚠ Service "x": hardcoded host port 8080 would move to 28081, which this stack already publishes, so it stays 8080.',
-    );
+    expect(result.started[0].ports).toEqual({ PORT: 28083 });
+    const yaml = fs.readFileSync(override(), "utf-8");
+    // The udp entry follows the variable's port (same default port, another protocol).
+    expect(yaml).toContain('- "28083:80/udp"');
+    expect(yaml).toContain('- "28081-28082:81-82/udp"');
   });
 });

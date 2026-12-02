@@ -36,14 +36,16 @@ npm install -g worktree-compose
 git worktree add -b feature ../myapp-feature
 cd ../myapp-feature
 
-wtc start .           # build and start this worktree's stack on its own ports
-wtc list              # every stack with its status, URL and ports
+wtc start --wait      # build and start this worktree's stack on its own ports; return when it is healthy
+wtc list              # every stack with its status, URL, services and ports
+wtc exec web sh       # a command in this worktree's own container
 ```
 
 When the work is done:
 
 ```bash
-wtc promote feature   # copy its changes into your checkout, uncommitted
+wtc down              # remove this worktree's stack and its volumes
+wtc promote feature   # from your main checkout: copy the worktree's changes in, uncommitted
 wtc clean             # tear down every stack (deletes their volumes), remove worktrees that hold no work
 ```
 
@@ -51,10 +53,14 @@ wtc clean             # tear down every stack (deletes their volumes), remove wo
 
 | Command | What it does |
 |---------|--------------|
-| `wtc start` | Sync compose files and Dockerfiles from main, write the worktree's ports into its env file, `compose up -d --build` |
+| `wtc start` | Give the stack its ports, copy the untracked files it needs, write its env files, `compose up -d --build`. `--wait` returns when it is healthy; `--service web` starts a part of it |
 | `wtc stop` | Stop the containers. Data is kept and `start` resumes them |
-| `wtc restart` | Re-sync, then recreate what changed |
-| `wtc list` | Status, URL and ports of every stack (`--json` for scripts) |
+| `wtc restart` | Stop, then start: changed services are recreated |
+| `wtc down` | Remove a worktree's stack and its volumes; the worktree and its ports stay |
+| `wtc list` | Status, health, URL, services and ports of every stack (`--json` for scripts) |
+| `wtc exec <service> <command>` | Run a command in a service container of a worktree's stack |
+| `wtc logs [services]` | Show a stack's logs |
+| `wtc compose <args>` | Any compose command on a worktree's stack |
 | `wtc promote <worktree>` | Copy a worktree's changes into the current checkout, uncommitted |
 | `wtc prune` | Tear down the stacks of worktrees you deleted (deletes their volumes) |
 | `wtc clean` | Tear down every stack (deletes their volumes) and remove worktrees that hold no work. Preview with `--dry-run` |
@@ -62,34 +68,43 @@ wtc clean             # tear down every stack (deletes their volumes), remove wo
 | `wtc skill --install` | Install the agent skill |
 | `wtc mcp` | Start the MCP server on stdio |
 
-`start`, `stop` and `restart` take worktrees by index, branch, directory name, path, or `.` for the one you're in. None means all.
+Inside a worktree, a command acts on that worktree's stack. `start`, `stop`, `restart` and `down` also take worktrees by index, branch, directory name or path, and `--all`. From the main checkout, `start`, `stop` and `restart` without a selector act on every worktree.
 
 ## How it works
 
-- **Ports.** Every worktree has an index, and its host ports move by it: `20000 + port + index`. A backend on `8000` is on `28001` in worktree 1 and `28002` in worktree 2.
+- **Ports.** A worktree's host ports start from `20000 + port + index` (a backend on `8000` is on `28001` in worktree 1), move to the next free port when that one is taken, and then stay: a stack keeps its ports across restarts.
 - **Isolation.** Each worktree's stack is its own compose project, like `myapp-wt-1-feature`, so containers, networks and volumes are never shared.
-- **Your compose file stays as it is.** A port written as `${BACKEND_PORT:-8000}:8000` gets the worktree's value from its env file. Hardcoded ports and `container_name` are remapped at runtime by an override `wtc` generates (Docker Compose 2.24.4 or newer).
-- **Env files.** Every start copies the env file fresh from main and writes in the worktree's ports and `COMPOSE_PROJECT_NAME`. With the default `.env`, plain `docker compose` commands run in the worktree reach its stack.
-- **Stable.** A worktree keeps its index and ports. Removing one never renumbers the others.
+- **Your compose file stays as it is.** A port written as `${BACKEND_PORT:-8000}:8000` gets the worktree's value. Hardcoded ports, `container_name` and fixed subnets are remapped at runtime by an override `wtc` generates (Docker Compose 2.24.4 or newer). Each worktree runs its own branch's compose file.
+- **Env files.** Every start copies the untracked env files from main and writes in the worktree's ports and `COMPOSE_PROJECT_NAME`. `localhost:<port>` values, such as a `DATABASE_URL`, are pointed at the worktree's own ports.
+- **Untracked files.** Local certificates and other untracked files the compose file mounts are copied into a worktree that lacks them, as are the files `.worktreeinclude` lists.
+- **Nothing in `git status`.** `wtc` never changes a file the branch tracks, and keeps the files it writes out of `git status`.
 
 ## Configuration
 
-None is needed. When an env value has a port inside it, like a `DATABASE_URL`, add it to `.wtcrc.json` and each worktree gets its own port in it:
+None is needed. For what a compose file cannot say, add a `.wtcrc.json`:
 
 ```json
 {
   "$schema": "https://unpkg.com/worktree-compose/wtc.schema.json",
+  "services": ["web", "worker"],
+  "shared": ["elasticsearch", "kafka"],
+  "seedVolumes": ["postgres_data"],
   "envOverrides": {
-    "DATABASE_URL": "postgresql://app:app@localhost:${POSTGRES_PORT}/app"
+    "PUBLIC_URL": "https://localhost:${WTC_WEB_PORT}"
   }
 }
 ```
 
-The same file sets extra files to sync, a custom env file, monorepo workspaces, port spacing and the compose command. See [configuration](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#configuration-optional) and [monorepos](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#monorepos--custom-env-files).
+- `services`: what `start` brings up by default, instead of the whole stack.
+- `shared`: heavy services a worktree stack does not run itself. It uses the main checkout's.
+- `seedVolumes`: volumes copied from the main checkout's stack the first time a worktree's stack starts, so it begins with the same data.
+- `envOverrides`: values `wtc` cannot work out. A hardcoded port goes by `WTC_<SERVICE>_PORT`.
+
+The same file sets a compose file in another place, extra files to sync, a custom env file, monorepo workspaces, ports for processes outside compose and the compose command. See [configuration](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#configuration-optional).
 
 ## For AI agents
 
-`wtc` has a built-in [MCP](https://modelcontextprotocol.io) server, so coding agents can start, list and clean up their own stacks. In Claude Code:
+`wtc` has a built-in [MCP](https://modelcontextprotocol.io) server, so a coding agent working in a worktree can run its own stack: start it and wait until it is healthy, read its ports and URLs, run commands in its containers, read its logs, and remove it. In Claude Code:
 
 ```bash
 claude mcp add --scope user wtc -- wtc mcp
@@ -105,7 +120,7 @@ Node.js 20+, Git 2.17+, and Docker Compose v2 or Podman. OrbStack and Colima wor
 
 ## Docs
 
-The [full documentation](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) has every command and flag, [how ports, env files and remapping work](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#how-it-works), [engines](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#docker-podman-orbstack-colima), [troubleshooting](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#troubleshooting) and [upgrading from 0.2](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#upgrading-from-02).
+The [full documentation](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) has every command and flag, [how ports, env files and remapping work](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#how-it-works), [engines](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#docker-podman-orbstack-colima), [troubleshooting](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#troubleshooting) and [upgrading](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#upgrading).
 
 ## Contributing
 

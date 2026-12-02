@@ -6,8 +6,10 @@ import {
   lstatQuiet,
   parentPlacement,
   prepareWritablePath,
+  realPath,
   resolveInside,
 } from "../utils/paths.js";
+import { runSafe } from "../utils/exec.js";
 import type { ComposeFile } from "../compose/types.js";
 
 /**
@@ -20,6 +22,74 @@ interface SyncRun {
   repoRoot: string;
   wtPath: string;
   warnings: string[];
+  /** Copy only what the worktree does not have: an existing file is never replaced. */
+  missingOnly?: boolean;
+  /** Repo-relative paths copied in this pass (files; a directory once, with a trailing `/`). */
+  copied?: string[];
+}
+
+/** Name of the file listing untracked files every new worktree should get (gitignore syntax). */
+export const WORKTREE_INCLUDE_FILE = ".worktreeinclude";
+
+/** A directory wtc copies on its own account only when it is this small: larger ones are data, not config. */
+const AUTO_DIR_MAX_FILES = 2000;
+const AUTO_DIR_MAX_BYTES = 200 * 1024 * 1024;
+
+/**
+ * Copy a file's content. Asks for a copy-on-write clone (APFS, btrfs, XFS),
+ * which costs no time or space however large the file; other filesystems
+ * fall back to a plain copy.
+ */
+function cloneFile(src: string, dst: string): void {
+  fs.copyFileSync(src, dst, fs.constants.COPYFILE_FICLONE);
+}
+
+/**
+ * The paths among `rels` that git tracks in `dir` (for a directory: the
+ * tracked files under it). Null when git cannot be asked.
+ *
+ * On a case-insensitive filesystem a compose file may spell a path in
+ * another case than git tracks it (`dockerfile.dev` for `Dockerfile.dev`):
+ * it is still the tracked file, so git is asked case-insensitively and a
+ * match that is the same file on disk counts, under the spelling asked for.
+ */
+export function trackedPaths(dir: string, rels: string[]): Set<string> | null {
+  if (rels.length === 0) return new Set();
+  const out = runSafe(
+    "git",
+    ["-C", dir, "ls-files", "-z", "--", ...rels.map((rel) => `:(icase,literal)${rel.split(path.sep).join("/")}`)],
+    { trim: false },
+  );
+  if (out === null) return null;
+  const tracked = out.split("\0").filter(Boolean).map((p) => path.normalize(p));
+  const result = new Set(tracked);
+  const asked = rels.map((rel) => path.normalize(rel).replace(new RegExp(`\\${path.sep}+$`), ""));
+  for (const t of tracked) {
+    const lower = t.toLowerCase();
+    for (const rel of asked) {
+      if (rel === t) continue;
+      const relLower = rel.toLowerCase();
+      if (lower === relLower) {
+        if (isSameFile(path.join(dir, rel), path.join(dir, t))) result.add(rel);
+      } else if (lower.startsWith(relLower + path.sep)) {
+        const prefix = t.slice(0, rel.length);
+        if (prefix !== rel && isSameFile(path.join(dir, rel), path.join(dir, prefix))) {
+          result.add(rel + t.slice(rel.length));
+        }
+      }
+    }
+  }
+  return result;
+}
+
+/** True when git tracks `rel` in `dir`, or (for a directory) anything under it. */
+function tracksAny(tracked: Set<string> | null, rel: string): boolean {
+  if (!tracked) return false;
+  const norm = path.normalize(rel);
+  if (tracked.has(norm)) return true;
+  const prefix = norm.endsWith(path.sep) ? norm : norm + path.sep;
+  for (const t of tracked) if (t.startsWith(prefix)) return true;
+  return false;
 }
 
 /**
@@ -37,6 +107,7 @@ function copySymlink(run: SyncRun, rel: string): void {
   const target = fs.readlinkSync(path.join(run.repoRoot, rel));
   const existing = lstatQuiet(path.join(run.wtPath, rel));
   if (existing?.isSymbolicLink() && fs.readlinkSync(path.join(run.wtPath, rel)) === target) return;
+  if (existing && run.missingOnly) return;
   if (existing?.isDirectory()) {
     run.warnings.push(
       `Skipping sync of ${rel}: it is a symlink in the main checkout but a directory in the worktree. Remove the worktree's directory yourself to resync.`,
@@ -57,14 +128,33 @@ function copySymlink(run: SyncRun, rel: string): void {
 function copyFile(run: SyncRun, rel: string): void {
   const src = path.join(run.repoRoot, rel);
   if (!fs.existsSync(src)) return;
+  if (run.missingOnly) {
+    const existing = lstatQuiet(path.join(run.wtPath, rel));
+    // An empty directory where a file belongs is what the engine leaves when it
+    // starts a container whose bind-mounted file is missing: make room for the file.
+    if (existing?.isDirectory() && fs.readdirSync(path.join(run.wtPath, rel)).length === 0) {
+      if (parentPlacement(run.wtPath, rel) !== "inside") return;
+      fs.rmdirSync(path.join(run.wtPath, rel));
+    } else if (existing) {
+      return;
+    }
+  }
   const dst = prepareWritablePath(run.wtPath, rel, run.warnings, { label: `sync of ${rel}` });
   if (!dst) return;
   if (isSameFile(src, dst)) {
     run.warnings.push(`Skipping sync of ${rel}: it is the main checkout's own file.`);
     return;
   }
-  fs.mkdirSync(path.dirname(dst), { recursive: true });
-  fs.copyFileSync(src, dst);
+  try {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    cloneFile(src, dst);
+  } catch (err) {
+    // What wtc copies unasked must never stop a start: say so and go on.
+    if (!run.missingOnly) throw err;
+    run.warnings.push(`Could not copy ${rel} from the main checkout: ${(err as Error).message}`);
+    return;
+  }
+  run.copied?.push(rel);
 }
 
 /** Copy one entry: directories recurse, symlinks are recreated, special files skipped. */
@@ -101,7 +191,15 @@ function copyDir(run: SyncRun, rel: string): void {
     if (!dst) return;
     fs.mkdirSync(dst, { recursive: true });
   }
-  for (const entry of fs.readdirSync(path.join(run.repoRoot, rel), { withFileTypes: true })) {
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(path.join(run.repoRoot, rel), { withFileTypes: true });
+  } catch (err) {
+    if (!run.missingOnly) throw err;
+    run.warnings.push(`Could not read ${rel} in the main checkout: ${(err as Error).message}`);
+    return;
+  }
+  for (const entry of entries) {
     copyEntry(run, path.join(rel, entry.name));
   }
 }
@@ -158,38 +256,236 @@ export function resolveSyncEntries(
   return { entries: ok, warnings };
 }
 
+/** Files a database keeps its data in. */
+const DATA_FILE = /\.(sqlite3?|db|mdb)(-wal|-shm|-journal)?$/i;
+/** Entries that mark a directory as a database's data directory. */
+const DATA_MARKERS = new Set([
+  "PG_VERSION",
+  "postmaster.pid",
+  "ibdata1",
+  "WiredTiger",
+  "appendonly.aof",
+  "appendonlydir",
+  "dump.rdb",
+  "nodes",
+]);
+/** Mount points under which containers keep state. */
+const DATA_TARGET = /^\/var\/lib\/|(^|\/)(data|db|pgdata)(\/|$)/i;
+
 /**
- * Copy compose files (with includes), Dockerfiles and `sync` entries from the
- * main checkout into a worktree. Returns warnings for skipped entries (sync
- * entries outside the repo, and destinations wtc refuses to write or
- * replaced instead of writing through) so `start` can report them.
+ * Whether an untracked bind-mount source is a service's data rather than
+ * its configuration: a database file, a directory that holds one, or a
+ * directory mounted where containers keep state (`/var/lib/…`, `…/data`).
+ * Data is never copied unasked: a copy taken while the main checkout's
+ * stack writes to it is not a consistent one, and an isolated stack is
+ * meant to start with its own.
+ */
+export function looksLikeData(abs: string, targets: readonly string[] = []): boolean {
+  const stat = lstatQuiet(abs);
+  if (!stat) return false;
+  if (stat.isFile()) return DATA_FILE.test(path.basename(abs));
+  if (!stat.isDirectory()) return false;
+  if (targets.some((t) => DATA_TARGET.test(t))) return true;
+  try {
+    return fs.readdirSync(abs).some((name) => DATA_MARKERS.has(name) || DATA_FILE.test(name));
+  } catch {
+    return false;
+  }
+}
+
+/** Files and total size under `dir` stay within the limits; false also when it cannot be read. */
+function smallDirectory(dir: string): boolean {
+  let files = 0;
+  let bytes = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+      } else if (entry.isFile()) {
+        files++;
+        bytes += fs.statSync(full).size;
+        if (files > AUTO_DIR_MAX_FILES || bytes > AUTO_DIR_MAX_BYTES) return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Host paths inside the repository that the stack reads and that only git
+ * could have put into a worktree: bind-mount sources, `env_file` entries,
+ * and the files of top-level `secrets:` / `configs:`. Repo-relative.
+ */
+export function stackHostPaths(composeFile: ComposeFile, repoRoot: string): string[] {
+  return [...stackHostMounts(composeFile, repoRoot).keys()];
+}
+
+/** The same paths, each with the container paths it is bind-mounted at (none for an `env_file` or a secret). */
+export function stackHostMounts(composeFile: ComposeFile, repoRoot: string): Map<string, string[]> {
+  const out = new Map<string, string[]>();
+  // The compose file's paths are resolved against its real directory.
+  const root = realPath(repoRoot);
+  const add = (abs: string, target?: string) => {
+    const rel = path.relative(root, abs);
+    if (rel === "" || escapesRoot(rel)) return;
+    out.set(rel, [...(out.get(rel) ?? []), ...(target ? [target] : [])]);
+  };
+  for (const svc of composeFile.services) {
+    for (const bind of svc.binds ?? []) add(bind.source, bind.target);
+    const baseDir = svc.baseDir ?? path.dirname(svc.sourcePath);
+    for (const envFile of svc.envFile ?? []) {
+      if (!envFile.includes("$")) add(path.resolve(baseDir, envFile));
+    }
+  }
+  for (const file of composeFile.fileSources ?? []) add(file);
+  return out;
+}
+
+/**
+ * Untracked paths of the main checkout that `.worktreeinclude` lists
+ * (gitignore syntax; a wholly matching directory comes back once, with a
+ * trailing `/`). Empty without that file.
+ */
+export function worktreeIncludePaths(repoRoot: string): string[] {
+  const file = path.join(repoRoot, WORKTREE_INCLUDE_FILE);
+  if (!fs.existsSync(file)) return [];
+  const out = runSafe(
+    "git",
+    ["-C", repoRoot, "ls-files", "--others", "--ignored", `--exclude-from=${file}`, "--directory", "-z"],
+    { trim: false },
+  );
+  return (out ?? "").split("\0").filter(Boolean);
+}
+
+export interface NeededFile {
+  /** Repo-relative path in the main checkout. */
+  rel: string;
+  /** Why wtc copies it: a service reads it, or `.worktreeinclude` lists it. */
+  reason: "stack" | "include";
+  /** A directory too large to copy unasked (only for `stack` paths). */
+  tooLarge?: boolean;
+  /** A service's data, not its configuration (only for `stack` paths): never copied unasked. */
+  data?: boolean;
+}
+
+/**
+ * Untracked files of the main checkout a worktree needs and git cannot
+ * give it: what the stack reads (see `stackHostPaths`) and what
+ * `.worktreeinclude` lists. Tracked paths are left out: the worktree's
+ * branch has its own copy.
+ */
+export function neededUntrackedFiles(repoRoot: string, composeFile: ComposeFile): NeededFile[] {
+  const out = new Map<string, NeededFile>();
+  const mounts = stackHostMounts(composeFile, repoRoot);
+  const stackPaths = [...mounts.keys()].filter((rel) => lstatQuiet(path.join(repoRoot, rel)));
+  const tracked = trackedPaths(repoRoot, stackPaths);
+  for (const rel of stackPaths) {
+    // Without git's answer nothing is copied unasked.
+    if (!tracked || tracksAny(tracked, rel)) continue;
+    const abs = path.join(repoRoot, rel);
+    if (looksLikeData(abs, mounts.get(rel))) {
+      out.set(rel, { rel, reason: "stack", data: true });
+      continue;
+    }
+    const tooLarge = lstatQuiet(abs)?.isDirectory() === true && !smallDirectory(abs);
+    out.set(rel, { rel, reason: "stack", ...(tooLarge ? { tooLarge } : {}) });
+  }
+  for (const entry of worktreeIncludePaths(repoRoot)) {
+    const rel = path.normalize(entry.replace(/\/$/, ""));
+    if (rel && !escapesRoot(rel)) out.set(rel, { rel, reason: "include" });
+  }
+  return [...out.values()];
+}
+
+export interface SyncResult {
+  /** Skipped entries and destinations wtc refused to write or replaced, with the reason. */
+  warnings: string[];
+  /** Untracked files the worktree lacked and wtc copied from the main checkout (repo-relative). */
+  copied: string[];
+  /** Directories a service bind-mounts that are too large to copy unasked. */
+  tooLarge: string[];
+  /** Bind-mounted paths that hold a service's data: the worktree starts without them. */
+  data: string[];
+}
+
+/**
+ * Bring a worktree's untracked infrastructure up to date with the main
+ * checkout's, never touching what the worktree's branch tracks:
+ *
+ * - compose files (with includes) and Dockerfiles are copied only where the
+ *   worktree has none, or its copy is not tracked by git there (a local,
+ *   ignored file). A tracked one is the branch's own: the stack runs it as
+ *   the branch has it, so a branch can change its compose file or Dockerfile;
+ * - `sync` entries are copied as asked, replacing what is there;
+ * - untracked files the stack reads (bind-mount sources, `env_file`s,
+ *   secret and config files) and the ones `.worktreeinclude` lists are
+ *   copied where the worktree lacks them — never over an existing file,
+ *   never into a directory the worktree already has, and never a service's
+ *   data (see `looksLikeData`).
  */
 export function syncWorktreeFiles(
   repoRoot: string,
   wtPath: string,
   composeFile: ComposeFile,
   extraSync?: string[],
-): string[] {
+): SyncResult {
   const { entries, warnings } = resolveSyncEntries(repoRoot, extraSync);
+  const result: SyncResult = { warnings, copied: [], tooLarge: [], data: [] };
   // Copying the main checkout onto itself would at best do nothing.
   if (isSameFile(repoRoot, wtPath)) {
     warnings.push(`Skipping file sync: ${wtPath} is the main checkout itself.`);
-    return warnings;
+    return result;
   }
   const run: SyncRun = { repoRoot, wtPath, warnings };
 
-  for (const src of composeFile.sourceFiles) {
-    const rel = path.relative(repoRoot, src);
-    if (rel === "" || escapesRoot(rel)) continue;
-    copyFile(run, rel);
-  }
-
-  for (const df of getDockerfiles(composeFile, repoRoot)) {
-    copyFile(run, df);
+  const infra = [
+    ...composeFile.sourceFiles.map((src) => path.relative(repoRoot, src)).filter((rel) => rel !== "" && !escapesRoot(rel)),
+    ...getDockerfiles(composeFile, repoRoot),
+  ];
+  const ownInfra = trackedPaths(wtPath, infra);
+  for (const rel of new Set(infra)) {
+    // When git cannot say, an existing file is left alone: never overwrite what may be the branch's.
+    const own = ownInfra ? ownInfra.has(path.normalize(rel)) : lstatQuiet(path.join(wtPath, rel)) !== undefined;
+    if (!own) copyFile(run, rel);
   }
 
   for (const rel of entries) {
     copyEntry(run, rel);
   }
-  return warnings;
+
+  const missing: SyncRun = { repoRoot, wtPath, warnings, missingOnly: true, copied: [] };
+  for (const needed of neededUntrackedFiles(repoRoot, composeFile)) {
+    if (entries.includes(needed.rel)) continue;
+    const present = lstatQuiet(path.join(wtPath, needed.rel));
+    if (needed.data || needed.tooLarge) {
+      if (!present) (needed.data ? result.data : result.tooLarge).push(needed.rel);
+      continue;
+    }
+    // A directory the worktree already has is its own: nothing is merged into it
+    // (an empty one is what the engine leaves for a missing bind mount).
+    if (
+      present?.isDirectory() &&
+      lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory() &&
+      fs.readdirSync(path.join(wtPath, needed.rel)).length > 0
+    ) {
+      continue;
+    }
+    const before = missing.copied!.length;
+    copyEntry(missing, needed.rel);
+    // A directory is reported once, however many files went into it.
+    if (missing.copied!.length > before && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
+      missing.copied!.splice(before, missing.copied!.length - before, `${needed.rel}/`);
+    }
+  }
+  result.copied = missing.copied!;
+  return result;
 }

@@ -50,10 +50,18 @@ export interface RemapTargets {
    * alias, unless `noAlias` (the user's own override sets the networks).
    */
   containerNames: { service: string; name: string; noAlias?: boolean }[];
+  /**
+   * Networks whose pinned addresses (`ipam.config`) are dropped, so the
+   * engine picks a free subnet for each stack: two networks cannot hold the
+   * same subnet, and the main checkout's stack already has it.
+   */
+  networks?: string[];
+  /** Fixed `ipv4_address` / `ipv6_address` of services on those networks: dropped with the subnet. */
+  staticIps?: { service: string; network: string }[];
 }
 
 export function remapIsEmpty(t: RemapTargets): boolean {
-  return t.ports.length === 0 && t.containerNames.length === 0;
+  return t.ports.length === 0 && t.containerNames.length === 0 && (t.networks ?? []).length === 0;
 }
 
 /** Whether a service's port entries use `${…}` interpolation anywhere. */
@@ -88,7 +96,8 @@ export function remapCandidates(
   composeFile: ComposeFile,
   mappings: PortMapping[],
 ): { targets: RemapTargets; skipped: string[] } {
-  const root = composeFile.sourceFiles[0];
+  // Files compose is given directly are interpolated with the project's env; only included files have their own.
+  const roots = new Set(composeFile.rootFiles ?? composeFile.sourceFiles.slice(0, 1));
   const skipped: string[] = [];
   const keep = new Set<string>();
   for (const svc of composeFile.services) {
@@ -98,7 +107,7 @@ export function remapCandidates(
       skipped.push(
         `Service "${svc.name}" uses extends, which may bring in ports wtc cannot see, so wtc does not remap its hardcoded ports.`,
       );
-    } else if (root !== undefined && svc.sourcePath !== root && portsUseVariables(svc)) {
+    } else if (roots.size > 0 && !roots.has(svc.sourcePath) && portsUseVariables(svc)) {
       keep.add(svc.name);
       skipped.push(
         `Service "${svc.name}" comes from an included file (${path.basename(svc.sourcePath)}) whose port variables compose fills in from that file's own env, so wtc does not remap its hardcoded ports.`,
@@ -133,7 +142,20 @@ export function remapCandidates(
     }
     return [{ service: s.name, name: s.containerName }];
   });
-  return { targets: { ports, containerNames }, skipped };
+  const networks = composeFile.pinnedNetworks ?? [];
+  const pinned = new Set(networks);
+  const staticIps = composeFile.services.flatMap((s) =>
+    (s.staticIps ?? []).filter((n) => pinned.has(n)).map((network) => ({ service: s.name, network })),
+  );
+  return {
+    targets: {
+      ports,
+      containerNames,
+      ...(networks.length > 0 ? { networks } : {}),
+      ...(staticIps.length > 0 ? { staticIps } : {}),
+    },
+    skipped,
+  };
 }
 
 /** The compose override file compose would load from `dir` by itself, or null. */
@@ -193,7 +215,13 @@ export function withoutUserOverride(
   const defs = serviceDefs(file);
   if (!defs) {
     return {
-      targets: { ports: [], containerNames: [] },
+      // The subnets are not a service's setting: they are dropped all the same.
+      targets: {
+        ports: [],
+        containerNames: [],
+        ...(targets.networks ? { networks: targets.networks } : {}),
+        ...(targets.staticIps ? { staticIps: targets.staticIps } : {}),
+      },
       warnings: [`Could not read ${name}, so wtc does not remap hardcoded ports or container_name at runtime.`],
     };
   }
@@ -228,7 +256,7 @@ export function withoutUserOverride(
       : [c];
   });
   return {
-    targets: { ports: targets.ports.filter((m) => !skippedPorts.has(m.serviceName)), containerNames },
+    targets: { ...targets, ports: targets.ports.filter((m) => !skippedPorts.has(m.serviceName)), containerNames },
     warnings,
   };
 }
@@ -289,18 +317,39 @@ export function overridePath(commonDir: string, project: string): string {
  * wtc wrote into a worktree's env file, exported into the shell by a tool
  * that loads `.env` (direnv's `dotenv`, mise, autoenv). That is not a file
  * list of the user's, so it must not switch remapping off. Any other list
- * (a file added, another override picked) is the user's.
+ * (a file added, another override picked) is the user's. With a configured
+ * `composeFile`, `roots` are those files relative to the repository root:
+ * wtc then writes them (in the worktree) in place of the single default file.
  */
-export function isWtcComposeFile(value: string, commonDir: string): boolean {
+export function isWtcComposeFile(value: string, commonDir: string, roots: readonly string[] = []): boolean {
   const dir = path.dirname(overridePath(commonDir, "_"));
-  const files = value.split(composePathSeparator()).map((f) => f.trim()).filter(Boolean);
-  if (files.length < 2 || files.length > 3) return false;
-  if (path.dirname(path.resolve(files[files.length - 1])) !== dir) return false;
-  if (!COMPOSE_FILENAMES.includes(path.basename(files[0]))) return false;
-  const userOverride = findUserOverride(path.dirname(path.resolve(files[0])));
-  return files.length === 2
-    ? userOverride === null
-    : userOverride !== null && path.resolve(files[1]) === userOverride;
+  const files = value.split(composePathSeparator()).map((f) => f.trim()).filter(Boolean).map((f) => path.resolve(f));
+  if (files.length === 0) return false;
+  const withOverride = path.dirname(files[files.length - 1]) === dir;
+  const own = withOverride ? files.slice(0, -1) : files;
+  if (own.length === 0) return false;
+
+  // The default layout: one compose file compose finds by itself, the
+  // directory's own compose override if there is one, then wtc's override.
+  if (withOverride && own.length <= 2 && COMPOSE_FILENAMES.includes(path.basename(own[0]))) {
+    const userOverride = findUserOverride(path.dirname(own[0]));
+    if (own.length === 1 ? userOverride === null : userOverride !== null && own[1] === userOverride) return true;
+  }
+
+  // Configured compose files (`composeFile`): the same files in some
+  // checkout, in order — with wtc's override, or without when nothing is
+  // remapped (compose would not find them by itself).
+  if (roots.length === 0) return false;
+  const first = path.normalize(roots[0]);
+  if (own[0] !== first && !own[0].endsWith(path.sep + first)) return false;
+  const base = own[0].slice(0, own[0].length - first.length);
+  const expected = roots.map((r) => path.resolve(base || path.sep, r));
+  if (expected.length === own.length && expected.every((f, i) => f === own[i])) return true;
+  if (roots.length === 1 && own.length === 2 && own[0] === expected[0]) {
+    const userOverride = findUserOverride(path.dirname(expected[0]));
+    return userOverride !== null && own[1] === userOverride;
+  }
+  return false;
 }
 
 /**
@@ -313,8 +362,12 @@ export function inheritedComposeFileNames(file: string): boolean {
 }
 
 /** A `COMPOSE_FILE` the user set (not one wtc wrote), from a value. */
-export function isUserComposeFile(value: string | null | undefined, commonDir: string): boolean {
-  return !!value?.trim() && !isWtcComposeFile(value, commonDir);
+export function isUserComposeFile(
+  value: string | null | undefined,
+  commonDir: string,
+  roots: readonly string[] = [],
+): boolean {
+  return !!value?.trim() && !isWtcComposeFile(value, commonDir, roots);
 }
 
 export function writeOverride(file: string, content: string): void {
@@ -377,6 +430,33 @@ function aliasNetworks(composeFile: ComposeFile, svc: ComposeService, name: stri
   return (networks.size > 0 ? [...networks] : ["default"]).filter((n) => !shared.has(n));
 }
 
+/** The profile wtc gives a shared service in a worktree stack: nothing enables it, so the service does not start. */
+export const SHARED_PROFILE = "wtc-shared";
+
+/** What a stack's override carries besides remapping. */
+export interface OverrideExtras {
+  /**
+   * Services the stack does not run: every worktree shares the main
+   * checkout's instance. They get a profile nothing enables.
+   */
+  shared?: string[];
+  /**
+   * `depends_on` per service, replacing the service's own: its
+   * dependencies without the shared services, which this stack does not start.
+   */
+  dependsOn?: Record<string, Record<string, Record<string, unknown>>>;
+  /** Env files (absolute) a service reads after its own, per service. */
+  envFiles?: Record<string, string[]>;
+}
+
+export function extrasAreEmpty(extra: OverrideExtras): boolean {
+  return (
+    (extra.shared ?? []).length === 0 &&
+    Object.keys(extra.dependsOn ?? {}).length === 0 &&
+    Object.keys(extra.envFiles ?? {}).length === 0
+  );
+}
+
 /**
  * The override YAML for one stack. A service whose hardcoded ports are
  * remapped gets its whole `ports` list (`!override` replaces it): every
@@ -390,6 +470,7 @@ export function renderOverride(
   composeFile: ComposeFile,
   targets: RemapTargets,
   allocations: PortAllocation[],
+  extra: OverrideExtras = {},
 ): string {
   const byDefault = new Map(allocations.map((a) => [a.defaultPort, a.port]));
   const remapped = new Map<string, Map<string, number>>();
@@ -401,45 +482,77 @@ export function renderOverride(
     remapped.set(m.serviceName, forService);
   }
   const reset = new Map(targets.containerNames.map((c) => [c.service, c]));
+  const unpinned = new Map<string, string[]>();
+  for (const ip of targets.staticIps ?? []) {
+    unpinned.set(ip.service, [...(unpinned.get(ip.service) ?? []), ip.network]);
+  }
 
   const out: Record<string, Record<string, unknown>> = {};
+  /** YAML paths of the values that carry compose's `!reset` tag. */
+  const resets: (string | number)[][] = [];
+  /** YAML paths of the values that carry compose's `!override` tag. */
+  const overrides: (string | number)[][] = [];
   for (const svc of composeFile.services) {
     const ports = remapped.get(svc.name);
     const name = reset.get(svc.name);
-    if (!ports && !name) continue;
+    const ips = unpinned.get(svc.name);
+    const shared = extra.shared?.includes(svc.name);
+    const dependsOn = extra.dependsOn?.[svc.name];
+    const envFiles = extra.envFiles?.[svc.name];
+    if (!ports && !name && !ips && !shared && !dependsOn && !envFiles) continue;
     const entry: Record<string, unknown> = {};
+    if (shared) entry.profiles = [SHARED_PROFILE];
+    if (dependsOn) {
+      entry.depends_on = dependsOn;
+      overrides.push(["services", svc.name, "depends_on"]);
+    }
+    if (envFiles) entry.env_file = envFiles;
     if (ports) {
       entry.ports = (svc.portEntries ?? svc.ports).map((e) => {
         const raw = portEntryString(e);
         const port = raw === null ? undefined : ports.get(raw);
         return port === undefined ? e : withHostPort(e, port);
       });
+      overrides.push(["services", svc.name, "ports"]);
     }
+    const networks: Record<string, Record<string, unknown>> = {};
     if (name) {
       entry.container_name = null;
-      const networks = name.noAlias ? [] : aliasNetworks(composeFile, svc, name.name);
-      if (networks.length > 0) {
-        entry.networks = Object.fromEntries(networks.map((n) => [n, { aliases: [name.name] }]));
+      resets.push(["services", svc.name, "container_name"]);
+      for (const n of name.noAlias ? [] : aliasNetworks(composeFile, svc, name.name)) {
+        networks[n] = { aliases: [name.name] };
       }
     }
+    for (const n of ips ?? []) {
+      networks[n] = { ...networks[n], ipv4_address: null, ipv6_address: null };
+      resets.push(["services", svc.name, "networks", n, "ipv4_address"], ["services", svc.name, "networks", n, "ipv6_address"]);
+    }
+    if (Object.keys(networks).length > 0) entry.networks = networks;
     out[svc.name] = entry;
   }
 
-  const doc = new Document({ services: out });
-  for (const [name, entry] of Object.entries(out)) {
-    if ("ports" in entry) {
-      const node = doc.getIn(["services", name, "ports"], true) as { tag?: string } | undefined;
-      if (node) node.tag = "!override";
-    }
-    if ("container_name" in entry) {
-      const node = doc.getIn(["services", name, "container_name"], true) as { tag?: string } | undefined;
-      if (node) node.tag = "!reset";
-    }
+  const topNetworks: Record<string, Record<string, unknown>> = {};
+  for (const n of targets.networks ?? []) {
+    topNetworks[n] = { ipam: null };
+    resets.push(["networks", n, "ipam"]);
+  }
+
+  const doc = new Document({
+    ...(Object.keys(out).length > 0 ? { services: out } : {}),
+    ...(Object.keys(topNetworks).length > 0 ? { networks: topNetworks } : {}),
+  });
+  for (const at of overrides) {
+    const node = doc.getIn(at, true) as { tag?: string } | undefined;
+    if (node) node.tag = "!override";
+  }
+  for (const at of resets) {
+    const node = doc.getIn(at, true) as { tag?: string } | undefined;
+    if (node) node.tag = "!reset";
   }
   doc.commentBefore =
     ` Generated by wtc for ${project}; rewritten on every start, do not edit.\n` +
-    ` Remaps hardcoded host ports and drops fixed container names so this stack\n` +
-    ` runs next to the others. The compose file itself is not changed.`;
+    ` Remaps hardcoded host ports and drops fixed container names and subnets so\n` +
+    ` this stack runs next to the others. The compose file itself is not changed.`;
   return doc.toString({ defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN", lineWidth: 0 });
 }
 
@@ -554,27 +667,35 @@ export interface RemapInputs {
   envFiles: (string | null)[];
   /** The root `envOverrides`, which wtc writes into the worktree's env file. */
   envOverrides?: Record<string, string>;
+  /**
+   * The configured compose files, relative to the repository root, when
+   * compose would not find them by itself: a `COMPOSE_FILE` that lists
+   * exactly these is one wtc wrote, not the user's.
+   */
+  composeRoots?: readonly string[];
   /** Resolves the engine; throwing means "no engine" (nothing to remap with). */
   engine: () => ComposeEngine;
 }
 
-/** Decide what to remap for this repository (see the module comment). */
-export function decideRemap(inputs: RemapInputs): RemapDecision {
-  const none: RemapDecision = { targets: null, problem: null, warnings: [] };
-  const { targets: candidates, skipped } = remapCandidates(inputs.composeFile, inputs.mappings);
-  if (remapIsEmpty(candidates)) return { ...none, warnings: skipped };
-
-  // A COMPOSE_FILE of the user's lists the files compose loads; wtc's
-  // would replace it, dropping theirs.
-  const cannot = (why: string): RemapDecision => ({
-    ...none,
+/**
+ * Why wtc cannot remap anything in this repository at runtime — a
+ * `COMPOSE_FILE` of the user's (wtc's would replace it), a different path
+ * separator, or an engine that does not apply `!override` / `!reset` — or
+ * null when it can. `engine: false` means no engine was available at all
+ * (nothing runs; the engine problem is reported elsewhere).
+ */
+export function remapBlocker(
+  inputs: Omit<RemapInputs, "composeFile" | "mappings">,
+): { problem: string | null; engine: boolean } {
+  const cannot = (why: string) => ({
     problem: `wtc cannot remap hardcoded ports or container_name at runtime: ${why}.`,
+    engine: true,
   });
-  if (isUserComposeFile(process.env[COMPOSE_FILE_VAR], inputs.commonDir)) {
+  if (isUserComposeFile(process.env[COMPOSE_FILE_VAR], inputs.commonDir, inputs.composeRoots)) {
     return cannot("COMPOSE_FILE is set in the environment, and wtc would replace it");
   }
   for (const file of new Set(inputs.envFiles)) {
-    if (isUserComposeFile(envFileComposeFile(file), inputs.commonDir)) {
+    if (isUserComposeFile(envFileComposeFile(file), inputs.commonDir, inputs.composeRoots)) {
       return cannot(`${path.basename(file!)} sets COMPOSE_FILE, and wtc would replace it`);
     }
     const conflict = separatorConflict(file);
@@ -591,14 +712,26 @@ export function decideRemap(inputs: RemapInputs): RemapDecision {
   try {
     engine = inputs.engine();
   } catch {
-    // No engine: nothing runs, and the engine problem is reported elsewhere.
-    return none;
+    return { problem: null, engine: false };
   }
   if (!engineSupportsRemap(engine)) {
     return cannot(
       `${engine.label} does not apply compose's !override / !reset tags (Docker Compose 2.24.4 or newer does)`,
     );
   }
+  return { problem: null, engine: true };
+}
+
+/** Decide what to remap for this repository (see the module comment). */
+export function decideRemap(inputs: RemapInputs): RemapDecision {
+  const none: RemapDecision = { targets: null, problem: null, warnings: [] };
+  const { targets: candidates, skipped } = remapCandidates(inputs.composeFile, inputs.mappings);
+  if (remapIsEmpty(candidates)) return { ...none, warnings: skipped };
+
+  const blocker = remapBlocker(inputs);
+  if (blocker.problem) return { ...none, problem: blocker.problem };
+  // No engine: nothing runs, and the engine problem is reported elsewhere.
+  if (!blocker.engine) return none;
   const { targets, warnings } = withoutUserOverride(candidates, inputs.mainRoot);
   return { targets: remapIsEmpty(targets) ? null : targets, problem: null, warnings: [...skipped, ...warnings] };
 }

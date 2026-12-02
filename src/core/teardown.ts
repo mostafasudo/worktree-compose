@@ -17,6 +17,7 @@ import { samePath } from "../git/worktree.js";
 import { listRepoWorktrees } from "../git/repo.js";
 import { recordIsLive } from "../state/registry.js";
 import { composeEnv, composeRun, prepareStack } from "./compose.js";
+import { unlinkSharedServices } from "./shared.js";
 import type { ComposeCallEnv } from "./compose.js";
 import type { ComposeEngine } from "../compose/engine.js";
 import type { Reporter } from "../utils/log.js";
@@ -96,28 +97,33 @@ export async function teardownStack(
   engine: ComposeEngine,
   target: TeardownTarget,
   io: CoreIo,
+  opts: { keepVolumes?: boolean } = {},
 ): Promise<{ ok: boolean; error?: string }> {
   const cwd = fs.existsSync(target.path) ? target.path : ctx.repoRoot;
+  // The main checkout's shared containers may sit on this stack's networks (also after
+  // `shared` left the config): let go of them first, or the networks cannot be removed.
+  unlinkSharedServices(engine, target.project);
+  const volumes = opts.keepVolumes ? [] : ["-v"];
   let env: ComposeCallEnv | undefined;
   try {
     // The compose files the stack was started with (runtime override included).
     const stack = prepareStack(ctx, { project: target.project, index: target.index, dir: cwd }, { write: false });
-    env = composeEnv(target.project, stack.allocations, stack.composeFile, ctx.repo.commonDir);
+    env = composeEnv(target.project, stack.allocations, stack.composeFile, ctx.repo.commonDir, ctx.customComposeRoots);
   } catch {
     env = undefined;
   }
   // The label-only retry must not load any compose file, wtc's or an inherited list.
   const labelsOnlyEnv: ComposeCallEnv = { ...env, [COMPOSE_FILE_VAR]: undefined };
-  const anonymous = anonymousVolumes(engine, target.project);
+  const anonymous = opts.keepVolumes ? [] : anonymousVolumes(engine, target.project);
   const call = { live: io.live, signal: io.signal, onLine: io.onOutput };
 
   const attempts: { args: string[]; dir: () => string; env: ComposeCallEnv | undefined }[] = [
-    { args: ["down", "-v", "--remove-orphans"], dir: () => cwd, env },
-    { args: ["down", "-v"], dir: () => cwd, env },
+    { args: ["down", ...volumes, "--remove-orphans"], dir: () => cwd, env },
+    { args: ["down", ...volumes], dir: () => cwd, env },
   ];
   if (isComposePlugin(engine)) {
     attempts.push({
-      args: ["down", "-v", "--remove-orphans"],
+      args: ["down", ...volumes, "--remove-orphans"],
       dir: () => fs.mkdtempSync(path.join(os.tmpdir(), "wtc-down-")),
       env: labelsOnlyEnv,
     });

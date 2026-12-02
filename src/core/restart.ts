@@ -21,6 +21,6 @@ export async function restartWorktrees(
   io: CoreIo,
 ): Promise<StartResult> {
   preflightEnvOptions(options, io.cwd, { requireMainFor: "restart worktree stacks" });
-  await stopWorktrees({ worktrees: options.worktrees, quiet: true }, reporter, io);
+  await stopWorktrees({ worktrees: options.worktrees, all: options.all, quiet: true }, reporter, io);
   return startWorktrees({ ...options, removeOrphans: true }, reporter, io);
 }

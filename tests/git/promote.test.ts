@@ -69,7 +69,7 @@ describe("promoteWorktree", () => {
     expect(fs.readFileSync(path.join(root, "notes/untracked.txt"), "utf-8")).toBe("fresh\n");
   });
 
-  it("excludes compose files (including included ones) and env files", async () => {
+  it("promotes the branch's own compose changes; leaves out untracked env files", async () => {
     write(wt, "compose.yaml", "services: {}\n");
     write(wt, "infra/db.yml", "services: {}\n");
     write(wt, ".env", "PORT=1\n");
@@ -77,7 +77,36 @@ describe("promoteWorktree", () => {
     write(wt, "src/app.ts", "export {};\n");
 
     const result = await promoteWorktree({ worktree: 1 }, silentReporter, io());
-    expect(result.files.sort()).toEqual([".env.example", "src/app.ts"]);
+    // The compose files are tracked: a branch that changes its infrastructure promotes that too.
+    expect(result.files.sort()).toEqual([".env.example", "compose.yaml", "infra/db.yml", "src/app.ts"]);
+  });
+
+  it("leaves out untracked copies of the compose files and the env files wtc recorded writing", async () => {
+    // A repository whose compose file is local (ignored nowhere, tracked nowhere), plus a tracked env file.
+    git(root, "rm", "-q", "--cached", "compose.yaml", "infra/db.yml");
+    write(root, ".env.development", "API=1\n");
+    git(root, "add", ".env.development");
+    git(root, "commit", "-q", "-m", "untrack compose, track env");
+    const other = addWorktree(root, base, "myapp-two", "two");
+    write(other, "compose.yaml", "services: {}\n");
+    write(other, ".env.development", "API=1\nAPI_PORT=23002\n");
+    write(other, "src/app.ts", "export {};\n");
+    // As wtc 1.x did: it wrote into the tracked env file, and recorded that.
+    const state = path.join(root, ".git/wtc/state.json");
+    fs.mkdirSync(path.dirname(state), { recursive: true });
+    fs.writeFileSync(
+      state,
+      JSON.stringify({
+        version: 2,
+        worktrees: [
+          { path: wt, index: 1, project: "myapp-wt-1-feat", branch: "feat", createdAt: "x" },
+          { path: other, index: 2, project: "myapp-wt-2-two", branch: "two", createdAt: "x", envFiles: [".env.development"] },
+        ],
+      }),
+    );
+
+    const result = await promoteWorktree({ worktree: "two" }, silentReporter, io());
+    expect(result.files.sort()).toEqual(["src/app.ts"]);
   });
 
   it("aborts when the target has an untracked file at a promoted path", async () => {
