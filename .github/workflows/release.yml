@@ -7,6 +7,13 @@ name: Release
 on:
   release:
     types: [published]
+  # Publishes an existing release tag by hand, for when GitHub drops the
+  # release event: gh workflow run release.yml -f tag=v1.2.3
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, e.g. v1.2.3
+        required: true
 
 permissions:
   contents: read
@@ -21,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
 
       - uses: pnpm/action-setup@v4
         with:
@@ -37,7 +46,7 @@ jobs:
 
       - name: Check tag matches package.json version
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           VERSION="$(node -p "require('./package.json').version")"
           if [ "${TAG#v}" != "$VERSION" ]; then
@@ -73,6 +82,8 @@ jobs:
       MCP_PUBLISHER_VERSION: v1.8.9
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
 
       # The registry verifies ownership through mcpName in the published
       # package.json, so wait until npm serves the new version.
