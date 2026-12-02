@@ -32,7 +32,14 @@
     "parallel",
     "development",
     "mcp",
-    "podman"
+    "podman",
+    "git-worktree",
+    "docker-compose",
+    "ai-agents",
+    "coding-agents",
+    "claude-code",
+    "mcp-server",
+    "dev-environment"
   ],
   "repository": {
     "type": "git",
