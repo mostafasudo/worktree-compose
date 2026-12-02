@@ -4,6 +4,12 @@ All notable changes to worktree-compose (`wtc`) are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-02
+
+### Fixed
+
+- The agent skill (`wtc skill`, `SKILL.md`) no longer says plain `docker compose` reaches a worktree's stack when the branch tracks `.env`. `wtc`'s values are then in `.env.local`, which compose does not read, so the skill points to `wtc compose`. The documentation says the same.
+
 ## [2.0.0] - 2026-12-02
 
 `wtc` now starts complex projects without configuration, and a coding agent can run its whole loop through it. Several defaults changed, which makes this a major release: see [Upgrading from 1.x](#upgrading-from-1x).
@@ -207,6 +213,7 @@ Thanks to [@DarellYuhu](https://github.com/DarellYuhu) for monorepo env targetin
 
 - Initial release: `wtc start`, `stop`, `restart`, `list`, `promote`, `clean`, and `mcp`; per-worktree port allocation from `${VAR:-default}` host ports; env file injection; infra file sync; `.wtcrc.json` config.
 
+[2.0.1]: https://github.com/mostafasudo/worktree-compose/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.2...v2.0.0
 [1.1.2]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.0...v1.1.1
