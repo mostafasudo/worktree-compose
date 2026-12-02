@@ -1,7 +1,8 @@
 {
   "name": "worktree-compose",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Zero-config Docker Compose isolation for git worktrees",
+  "mcpName": "io.github.mostafasudo/worktree-compose",
   "type": "module",
   "bin": {
     "worktree-compose": "dist/cli.js",

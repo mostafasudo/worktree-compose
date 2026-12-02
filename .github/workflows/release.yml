@@ -1,5 +1,6 @@
-# Publishes to npm when a GitHub release is published.
-# Auth is npm trusted publishing (OIDC) — no NPM_TOKEN secret. The trusted
+# Publishes to npm when a GitHub release is published, then lists that version
+# in the official MCP Registry (registry.modelcontextprotocol.io).
+# Auth is OIDC for both — no NPM_TOKEN or registry secret. The trusted
 # publisher on npmjs.com must name this repo and this file (release.yml).
 name: Release
 
@@ -9,7 +10,7 @@ on:
 
 permissions:
   contents: read
-  id-token: write # OIDC token for npm trusted publishing (+ provenance)
+  id-token: write # OIDC token for npm trusted publishing (+ provenance) and the MCP Registry
 
 concurrency:
   group: release
@@ -44,9 +45,66 @@ jobs:
             exit 1
           fi
 
+      # The registry job below publishes server.json as it is, so it has to
+      # describe the version going to npm. Checked before npm publish.
+      - name: Check server.json matches package.json
+        run: |
+          node -e '
+            const p = require("./package.json"), s = require("./server.json");
+            const versions = [s.version, ...s.packages.map((x) => x.version)];
+            if (s.name !== p.mcpName || versions.some((v) => v !== p.version)) {
+              console.error(`server.json must have name ${p.mcpName} and version ${p.version} (top level and every package)`);
+              process.exit(1);
+            }'
+
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec tsc --noEmit
       - run: pnpm test
       - run: pnpm run build
 
       - run: npm publish --access public
+
+  # Its own job, so a registry failure can be re-run without republishing to npm.
+  mcp-registry:
+    needs: publish
+    runs-on: ubuntu-latest
+    env:
+      # Bump deliberately; the archive is verified against this tag's signature.
+      MCP_PUBLISHER_VERSION: v1.8.9
+    steps:
+      - uses: actions/checkout@v4
+
+      # The registry verifies ownership through mcpName in the published
+      # package.json, so wait until npm serves the new version.
+      - name: Wait for the version on npm
+        run: |
+          VERSION="$(jq -r .version server.json)"
+          NAME="$(jq -r .name server.json)"
+          for _ in $(seq 1 30); do
+            if [ "$(npm view "worktree-compose@$VERSION" mcpName 2>/dev/null)" = "$NAME" ]; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "worktree-compose@$VERSION with mcpName $NAME is not on npm after 5 minutes" >&2
+          exit 1
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - run: ./mcp-publisher login github-oidc
+      - run: ./mcp-publisher publish

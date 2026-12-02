@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mostafasudo/worktree-compose",
+  "title": "worktree-compose (wtc)",
+  "description": "An isolated Docker Compose stack per git worktree: start, stop, list, promote and clean them.",
+  "websiteUrl": "https://www.worktree-compose.com",
+  "repository": {
+    "url": "https://github.com/mostafasudo/worktree-compose",
+    "source": "github"
+  },
+  "version": "1.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "worktree-compose",
+      "version": "1.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}
