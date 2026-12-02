@@ -378,18 +378,12 @@ describe("clean", () => {
     const gone = addWorktree(root, base, "wt-gone", "gone");
     buildContext({}, { cwd: root, probeStacks: true }); // records the worktrees
     fs.rmSync(gone, { recursive: true, force: true });
-    // Fail only the first attempt.
-    const failFlag = path.join(base, "compose.fail");
-    fs.writeFileSync(failFlag, "");
-    const timer = setInterval(() => {
-      if (composeLog().length >= 1) fs.rmSync(failFlag, { force: true });
-    }, 5);
-    try {
-      const result = await prune({}, silentReporter, { live: false, cwd: root });
-      expect(result.orphans).toMatchObject([{ ok: true }]);
-    } finally {
-      clearInterval(timer);
-    }
+    // Rejects the flag the way podman-compose < 1.0.6 does, so only the first attempt fails.
+    engine.setComposeHook(
+      'module.exports = (args) => { if (args.includes("--remove-orphans")) { console.error("unrecognized arguments: --remove-orphans"); process.exit(1); } };',
+    );
+    const result = await prune({}, silentReporter, { live: false, cwd: root });
+    expect(result.orphans).toMatchObject([{ ok: true }]);
     expect(composeLog()).toEqual([
       "-p cleanrepo-wt-1-gone down -v --remove-orphans",
       "-p cleanrepo-wt-1-gone down -v",
