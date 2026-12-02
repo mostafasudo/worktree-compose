@@ -1,5 +1,5 @@
 import { buildContext } from "../context.js";
-import { selectWorktrees } from "../selectors.js";
+import { implicitScopeNote, selectScope } from "../selectors.js";
 import { composeEnv, composeRun, prepareStack, reportContextWarnings, throwIfAborted } from "./compose.js";
 import type { ComposeCallEnv } from "./compose.js";
 import type { WorktreeSelector } from "../selectors.js";
@@ -7,8 +7,10 @@ import type { Reporter } from "../utils/log.js";
 import type { CoreIo } from "./types.js";
 
 export interface StopOptions {
-  /** Worktrees to stop (index, branch, dir name, path, "."); empty = all. */
+  /** Worktrees to stop (index, branch, dir name, path, "."); none: the current one, or all from the main checkout. */
   worktrees?: WorktreeSelector[];
+  /** Every worktree, even when run from inside one. */
+  all?: boolean;
   /** Skip context warnings (restart reports them once, from start). */
   quiet?: boolean;
 }
@@ -45,7 +47,9 @@ export async function stopWorktrees(
     return result;
   }
 
-  const targets = selectWorktrees(ctx.worktrees, options.worktrees, ctx.cwd);
+  const scope = selectScope(ctx.worktrees, options.worktrees, ctx.cwd, options.all);
+  if (scope.implicit && !options.quiet) reporter.info(implicitScopeNote(scope.implicit));
+  const targets = scope.targets;
   const engine = ctx.getEngine();
 
   for (const wt of targets) {
@@ -56,7 +60,7 @@ export async function stopWorktrees(
     try {
       // The compose files the stack was started with (runtime override included).
       const stack = prepareStack(ctx, { project: wt.project, index: wt.index, dir: wt.path }, { write: false });
-      env = composeEnv(wt.project, stack.allocations, stack.composeFile, ctx.repo.commonDir);
+      env = composeEnv(wt.project, stack.allocations, stack.composeFile, ctx.repo.commonDir, ctx.customComposeRoots);
     } catch {
       env = undefined;
     }

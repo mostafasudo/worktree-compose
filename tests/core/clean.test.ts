@@ -245,7 +245,8 @@ describe("clean", () => {
     write(root, ".wtcrc.json", JSON.stringify({ sync: ["nginx"] }));
     write(root, "nginx/nginx.conf", "events {}\n");
     commitAll(root, "infra");
-    // Main has local infra edits that wtc copies over the worktrees' versions.
+    // Main has local infra edits: tracked ones stay in the main checkout (a worktree
+    // runs its branch's files), untracked ones are copied into the worktrees.
     write(root, "compose.yaml", fs.readFileSync(path.join(root, "compose.yaml"), "utf-8") + "# local\n");
     write(root, "infra/db.yml", "services:\n  db:\n    image: postgres:16\n");
     write(root, "api/Dockerfile", "FROM node:22\n");
@@ -276,10 +277,32 @@ describe("clean", () => {
     expect(unmanagedChanges(getStatusPaths(wt), isManaged).sort()).toEqual(["README.md", "src/feature.ts"]);
   });
 
+  it("counts an edit to an env file the branch tracks as real work: wtc never writes those", async () => {
+    write(root, ".wtcrc.json", JSON.stringify({ envFile: ".env.development" }));
+    write(root, ".env.development", "API=1\n");
+    git(root, "add", ".env.development", ".wtcrc.json");
+    git(root, "commit", "-q", "-m", "tracked env file");
+    const wt = addWorktree(root, base, "wt-tracked-env", "tracked-env");
+    await startWorktrees({ worktrees: ["tracked-env"], build: false }, silentReporter, { live: false, cwd: root });
+    // Nothing of wtc's is pending: the worktree could go.
+    const isManaged = () => managedPathMatcher(buildContext({}, { cwd: root }), wt, [".env.development.local"]);
+    expect(unmanagedChanges(getStatusPaths(wt), isManaged())).toEqual([]);
+
+    // The agent's own, uncommitted edit to the tracked env file must keep the worktree.
+    write(wt, ".env.development", "API=1\nNEW_FLAG=on\n");
+    expect(unmanagedChanges(getStatusPaths(wt), isManaged())).toEqual([".env.development"]);
+    const result = await clean({ sweepRunner }, silentReporter, { live: false, cwd: root });
+    expect(result.removed).toEqual([]);
+    expect(result.skipped.find((s) => s.path === wt)?.reason).toMatch(/uncommitted changes: \.env\.development/);
+    expect(fs.readFileSync(path.join(wt, ".env.development"), "utf-8")).toContain("NEW_FLAG=on");
+  });
+
   it("counts edits to env files wtc does not write, and to synced files, as real work", () => {
     write(root, ".env.test", "TEST=1\n");
     write(root, "deploy/.env.production", "PROD=1\n");
-    commitAll(root, "committed env files");
+    // Only these two: the main checkout's own `.env` stays untracked, as wtc's copy of it is in a worktree.
+    git(root, "add", ".env.test", "deploy/.env.production");
+    git(root, "commit", "-q", "-m", "committed env files");
     const wt = addWorktree(root, base, "wt-env", "env");
     simulateStart(wt);
     const isManaged = () => managedPathMatcher(buildContext({}, { cwd: root }), wt);
@@ -328,7 +351,7 @@ describe("clean", () => {
     const { base: libBase, root: lib } = makeRepo("lib");
     try {
       git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "lib");
-      commitAll(root, "add submodule");
+      git(root, "commit", "-q", "-m", "add submodule");
       const wt = addWorktree(root, base, "wt-sub", "subwork");
       git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q");
       const sub = path.join(wt, "lib");
@@ -737,7 +760,14 @@ module.exports = (args) => {
     expect(env).toContain("SECRET=1");
     expect(env).toContain("COMPOSE_PROJECT_NAME=cleanrepo-wt-1-feat-a");
     expect(env).toContain("API_PORT=23001");
-    expect(fs.readFileSync(path.join(wt, "api/Dockerfile"), "utf-8")).toBe("FROM node:22\n");
+    // The Dockerfile and compose files are tracked in the worktree: the branch's own, never overwritten
+    // by the main checkout's local edits.
+    expect(fs.readFileSync(path.join(wt, "api/Dockerfile"), "utf-8")).toBe("FROM node\n");
+    expect(fs.readFileSync(path.join(wt, "compose.yaml"), "utf-8")).not.toContain("# local");
+    expect(fs.readFileSync(path.join(wt, "infra/db.yml"), "utf-8")).toBe("services:\n  db:\n    image: postgres\n");
+    // A `sync` entry is copied as asked, untracked files included.
     expect(fs.existsSync(path.join(wt, "nginx/extra.conf"))).toBe(true);
+    // Nothing of wtc's shows up as a change in the worktree.
+    expect(git(wt, "status", "--porcelain")).toBe("?? nginx/extra.conf");
   });
 });

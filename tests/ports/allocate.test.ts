@@ -3,10 +3,11 @@ import {
   allocatePort,
   allocateWorktreePorts,
   allocationEnv,
-  detectCrossWorktreeCollisions,
+  mappingLabel,
   portLabel,
   portsByLabel,
-  recommendPortStride,
+  portVariables,
+  resolveWorktreePorts,
 } from "../../src/ports/allocate.js";
 import type { PortMapping } from "../../src/ports/types.js";
 
@@ -123,37 +124,86 @@ describe("cross-worktree collision detection", () => {
     raw: `\${X:-${s.defaultPort}}:${s.defaultPort}`,
   }));
 
-  it("finds the three known collisions for indices 1 & 2 at stride 1", () => {
-    const collisions = detectCrossWorktreeCollisions(clustered, 1, 2);
-    const ports = collisions.map((c) => c.port).sort((a, b) => a - b);
-    expect(ports).toEqual([28083, 28084, 28087]);
+  it("the formula alone would collide between worktrees 1 and 2", () => {
+    const one = allocateWorktreePorts(clustered, 1).map((a) => a.port);
+    const two = allocateWorktreePorts(clustered, 2).map((a) => a.port);
+    expect(one.filter((p) => two.includes(p)).sort()).toEqual([28083, 28084, 28087]);
   });
 
-  it("is collision-free at stride 100", () => {
-    expect(detectCrossWorktreeCollisions(clustered, 100, 2)).toEqual([]);
-    expect(detectCrossWorktreeCollisions(clustered, 100, 10)).toEqual([]);
+  it("resolves around the ports another worktree holds, keeping the formula where it is free", () => {
+    const one = resolveWorktreePorts(clustered, 1);
+    const held = new Set(one.map((a) => a.port));
+    const two = resolveWorktreePorts(clustered, 2, 1, [], { taken: held });
+
+    expect(two.map((a) => a.port).filter((p) => held.has(p))).toEqual([]);
+    expect(new Set(two.map((a) => a.port)).size).toBe(two.length);
+    // Untouched services stay on their formula ports.
+    expect(two.find((a) => a.serviceName === "api")!.port).toBe(23002);
+    expect(two.find((a) => a.serviceName === "web")!.port).toBe(25175);
+    // A moved port goes to the next free one above it, not onto a neighbour's formula port.
+    const formula = new Set(allocateWorktreePorts(clustered, 2).map((a) => a.port));
+    const moved = two.filter((a) => !formula.has(a.port));
+    expect(moved.length).toBe(3);
+  });
+});
+
+describe("resolveWorktreePorts", () => {
+  const api: PortMapping = { serviceName: "api", envVar: "API_PORT", defaultPort: 3000, containerPort: 3000, raw: "${API_PORT:-3000}:3000" };
+  const db: PortMapping = { serviceName: "db", envVar: "DB_PORT", defaultPort: 5432, containerPort: 5432, raw: "${DB_PORT:-5432}:5432" };
+  const web: PortMapping = { serviceName: "web", envVar: null, defaultPort: 8080, containerPort: 80, raw: "8080:80" };
+
+  it("equals the formula when nothing is recorded or taken", () => {
+    expect(resolveWorktreePorts([api, db], 3).map((a) => a.port)).toEqual(
+      allocateWorktreePorts([api, db], 3).map((a) => a.port),
+    );
   });
 
-  it("recommends a stride that is collision-free over the horizon", () => {
-    const stride = recommendPortStride(clustered, 2);
-    expect(stride).toBeGreaterThan(1);
-    expect(detectCrossWorktreeCollisions(clustered, stride, 100)).toEqual([]);
+  it("keeps the ports a worktree already holds, whatever the formula says now", () => {
+    const result = resolveWorktreePorts([api, db, web], 1, 100, [web], {
+      recorded: { API_PORT: 23001, "web:8080": 28081 },
+    });
+    expect(portsByLabel(result)).toEqual({ API_PORT: 23001, DB_PORT: 25532, "web:8080": 28081 });
   });
 
-  it("does not throw when allocations overflow during the search", () => {
-    // A very high default port forces allocatePort out of range deep in the
-    // horizon; recommendPortStride must stay non-fatal and report -1.
-    const highPort: PortMapping[] = [
-      {
-        serviceName: "huge",
-        envVar: "HUGE_PORT",
-        defaultPort: 60000,
-        containerPort: 60000,
-        raw: "${HUGE_PORT:-60000}:60000",
-      },
-    ];
-    expect(() => recommendPortStride(highPort, 2)).not.toThrow();
-    expect(recommendPortStride(highPort, 2)).toBe(-1);
+  it("moves a held port that someone else has taken, and only that one", () => {
+    const result = resolveWorktreePorts([api, db], 1, 1, [], {
+      recorded: { API_PORT: 23001, DB_PORT: 25433 },
+      taken: new Set([23001]),
+    });
+    expect(portsByLabel(result)).toEqual({ API_PORT: 23002, DB_PORT: 25433 });
+  });
+
+  it("gives two services with the same default port different ports instead of failing", () => {
+    const other = { ...api, serviceName: "admin", envVar: "ADMIN_PORT" };
+    const result = resolveWorktreePorts([api, other], 1);
+    expect(portsByLabel(result)).toEqual({ API_PORT: 23001, ADMIN_PORT: 23002 });
+  });
+
+  it("leaves a hardcoded port with nowhere to move unallocated, and fails for a variable's", () => {
+    const high: PortMapping = { serviceName: "edge", envVar: null, defaultPort: 65500, containerPort: 80, raw: "65500:80" };
+    expect(resolveWorktreePorts([api, high], 1, 1, [high]).map((a) => a.serviceName)).toEqual(["api"]);
+    expect(() => resolveWorktreePorts([{ ...high, envVar: "X_PORT" }], 1)).toThrow(/out of valid range/);
+  });
+
+  it("names every port: its variable, or WTC_<SERVICE>_PORT for a hardcoded one", () => {
+    const second: PortMapping = { serviceName: "web", envVar: null, defaultPort: 8443, containerPort: 443, raw: "8443:443" };
+    const result = resolveWorktreePorts([api, web, second], 1, 1, [web, second]);
+    expect(result.map((a) => a.variable)).toEqual(["API_PORT", "WTC_WEB_PORT", "WTC_WEB_443_PORT"]);
+    expect([...portVariables([api, web, second]).values()]).toEqual(["API_PORT", "WTC_WEB_PORT", "WTC_WEB_443_PORT"]);
+    expect(mappingLabel(web)).toBe("web:8080");
+    expect(mappingLabel(api)).toBe("API_PORT");
+  });
+
+  it("steps aside when the project already has a variable called like a generated name", () => {
+    const declared: PortMapping = { serviceName: "proxy", envVar: "WTC_WEB_PORT", defaultPort: 9000, containerPort: 9000, raw: "${WTC_WEB_PORT:-9000}:9000" };
+    expect([...portVariables([declared, web]).values()]).toEqual(["WTC_WEB_PORT", "WTC_WEB_PORT_2"]);
+    const result = resolveWorktreePorts([declared, web], 1, 1, [web]);
+    expect(allocationEnv(result)).toEqual({ WTC_WEB_PORT: "29001", WTC_WEB_PORT_2: "28081" });
+  });
+
+  it("exports generated names for compose and env files, next to the variables", () => {
+    const result = resolveWorktreePorts([api, web], 1, 1, [web]);
+    expect(allocationEnv(result)).toEqual({ API_PORT: "23001", WTC_WEB_PORT: "28081" });
   });
 });
 
@@ -235,8 +285,6 @@ describe("allocation with runtime-remapped hardcoded ports", () => {
     expect(allocateWorktreePorts([declared, high], 1, 1, [high]).map((a) => a.serviceName)).toEqual(["api"]);
     // A declared variable that cannot move still fails, as before.
     expect(() => allocateWorktreePorts([{ ...high, envVar: "X_PORT" }], 1)).toThrow(/out of valid range/);
-    // And collision checks skip it rather than giving up.
-    expect(detectCrossWorktreeCollisions([web, high], 1, [1, 2], [web, high])).toEqual([]);
   });
 
   it("never allocates a remapped port whose default port a variable already covers, or a range", () => {
@@ -248,13 +296,5 @@ describe("allocation with runtime-remapped hardcoded ports", () => {
     const result = allocateWorktreePorts([declared, web], 1, 1, [web]);
     expect(result.map(portLabel)).toEqual(["API_PORT", "web:8080"]);
     expect(portsByLabel(result)).toEqual({ API_PORT: 23001, "web:8080": 28081 });
-  });
-
-  it("includes remapped ports in cross-worktree collision detection", () => {
-    // 8080 and 8081 collide between adjacent worktrees at stride 1.
-    const other: PortMapping = { serviceName: "admin", envVar: null, defaultPort: 8081, containerPort: 81, raw: "8081:81" };
-    expect(detectCrossWorktreeCollisions([web, other], 1, [1, 2])).toEqual([]);
-    expect(detectCrossWorktreeCollisions([web, other], 1, [1, 2], [web, other])).toHaveLength(1);
-    expect(recommendPortStride([web, other], 2, [web, other])).toBeGreaterThan(1);
   });
 });

@@ -16,7 +16,8 @@ import {
 import { samePath } from "../git/worktree.js";
 import { listRepoWorktrees } from "../git/repo.js";
 import { recordIsLive } from "../state/registry.js";
-import { composeEnv, composeRun, prepareStack } from "./compose.js";
+import { composeEnv, composeRun, mainStackDirs, prepareStack, stackView, worktreeProjects } from "./compose.js";
+import { linkSharedServices, stackNetworkNames, unlinkSharedServices } from "./shared.js";
 import type { ComposeCallEnv } from "./compose.js";
 import type { ComposeEngine } from "../compose/engine.js";
 import type { Reporter } from "../utils/log.js";
@@ -96,28 +97,33 @@ export async function teardownStack(
   engine: ComposeEngine,
   target: TeardownTarget,
   io: CoreIo,
-): Promise<{ ok: boolean; error?: string }> {
+  opts: { keepVolumes?: boolean } = {},
+): Promise<{ ok: boolean; error?: string; /** Networks of the stack that are still there: something else holds them. */ leftNetworks?: string[] }> {
   const cwd = fs.existsSync(target.path) ? target.path : ctx.repoRoot;
+  // The main checkout's shared containers may sit on this stack's networks (also after
+  // `shared` left the config): let go of them first, or the networks cannot be removed.
+  const unlinked = unlinkSharedServices(engine, target.project, mainStackDirs(ctx));
+  const volumes = opts.keepVolumes ? [] : ["-v"];
   let env: ComposeCallEnv | undefined;
   try {
     // The compose files the stack was started with (runtime override included).
     const stack = prepareStack(ctx, { project: target.project, index: target.index, dir: cwd }, { write: false });
-    env = composeEnv(target.project, stack.allocations, stack.composeFile, ctx.repo.commonDir);
+    env = composeEnv(target.project, stack.allocations, stack.composeFile, ctx.repo.commonDir, ctx.customComposeRoots);
   } catch {
     env = undefined;
   }
   // The label-only retry must not load any compose file, wtc's or an inherited list.
   const labelsOnlyEnv: ComposeCallEnv = { ...env, [COMPOSE_FILE_VAR]: undefined };
-  const anonymous = anonymousVolumes(engine, target.project);
+  const anonymous = opts.keepVolumes ? [] : anonymousVolumes(engine, target.project);
   const call = { live: io.live, signal: io.signal, onLine: io.onOutput };
 
   const attempts: { args: string[]; dir: () => string; env: ComposeCallEnv | undefined }[] = [
-    { args: ["down", "-v", "--remove-orphans"], dir: () => cwd, env },
-    { args: ["down", "-v"], dir: () => cwd, env },
+    { args: ["down", ...volumes, "--remove-orphans"], dir: () => cwd, env },
+    { args: ["down", ...volumes], dir: () => cwd, env },
   ];
   if (isComposePlugin(engine)) {
     attempts.push({
-      args: ["down", "-v", "--remove-orphans"],
+      args: ["down", ...volumes, "--remove-orphans"],
       dir: () => fs.mkdtempSync(path.join(os.tmpdir(), "wtc-down-")),
       env: labelsOnlyEnv,
     });
@@ -133,11 +139,30 @@ export async function teardownStack(
         const [file, args] = cliCall(engine, "volume", "rm", volume);
         runSafe(file, args, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS });
       }
-      return { ok: true };
+      // Compose leaves a network a container of another project still uses, and
+      // calls that a success: wtc does not disconnect what it did not connect.
+      const leftNetworks = [...stackNetworkNames(engine, target.project).values()];
+      return { ok: true, ...(leftNetworks.length > 0 ? { leftNetworks } : {}) };
     } catch (err) {
       firstError ??= err;
     } finally {
       if (dir !== cwd) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // The stack is still there, but no longer reaches its shared services: connect them again.
+  if (unlinked > 0 && ctx.sharedServices.size > 0) {
+    try {
+      linkSharedServices({
+        engine,
+        project: target.project,
+        composeFile: stackView(ctx, cwd).composeFile,
+        shared: ctx.sharedServices,
+        mainDirs: mainStackDirs(ctx),
+        mainProjectName: ctx.composeFile.projectName,
+        worktreeProjects: worktreeProjects(ctx),
+      });
+    } catch {
+      // Best effort: the next `wtc start` connects them.
     }
   }
   return {

@@ -129,3 +129,37 @@ export function selectWorktrees(
   }
   return out;
 }
+
+export interface Scope {
+  targets: ResolvedWorktree[];
+  /**
+   * No worktree was named and the command runs inside one: it acts on that
+   * worktree alone. The caller says so, and how to reach all of them.
+   */
+  implicit: ResolvedWorktree | null;
+}
+
+/**
+ * The worktrees a command acts on. Named ones, when any are given; with
+ * `all`, every worktree; otherwise the worktree that contains `cwd` — an
+ * agent working in its own worktree means its own stack, not everyone's —
+ * and, from the main checkout (or anywhere else), every worktree.
+ */
+export function selectScope(
+  worktrees: ResolvedWorktree[],
+  selectors: WorktreeSelector[] | undefined,
+  cwd: string = process.cwd(),
+  all = false,
+): Scope {
+  if (selectors && selectors.length > 0) {
+    return { targets: selectWorktrees(worktrees, selectors, cwd), implicit: null };
+  }
+  if (all) return { targets: worktrees, implicit: null };
+  const current = containing(worktrees, cwd);
+  return current ? { targets: [current], implicit: current } : { targets: worktrees, implicit: null };
+}
+
+/** The line a command prints when it acts on the current worktree because none was named. */
+export function implicitScopeNote(wt: ResolvedWorktree): string {
+  return `No worktree named: acting on the current one (${wt.index}: ${wt.branch}). Pass --all for every worktree.`;
+}

@@ -38,6 +38,15 @@ export interface WorktreeRecord {
   id?: string;
   /** Repo-relative (`/`-separated) env files wtc wrote into the worktree. */
   envFiles?: string[];
+  /**
+   * Host ports the stack holds, by port label (the variable, or
+   * `<service>:<default port>` for a hardcoded port). Assigned at the first
+   * start and kept: a port only moves when something else has taken it
+   * while the stack was not running.
+   */
+  ports?: Record<string, number>;
+  /** Services the last `start` was limited to (absent: every service). */
+  services?: string[];
 }
 
 export interface ResolvedWorktree extends WorktreeInfo {
@@ -47,10 +56,14 @@ export interface ResolvedWorktree extends WorktreeInfo {
   id?: string;
   /** Env files wtc wrote into the worktree (see WorktreeRecord). */
   envFiles?: string[];
+  /** Host ports the stack holds (see WorktreeRecord). */
+  ports?: Record<string, number>;
+  /** Services the last `start` was limited to (see WorktreeRecord). */
+  services?: string[];
 }
 
 export interface StateFile {
-  version: 1;
+  version: number;
   worktrees: WorktreeRecord[];
   /**
    * Projects of records wtc forgot (pruned or cleaned), for diagnosis. Never
@@ -65,7 +78,14 @@ export interface StateFile {
   mainCheckout?: string;
 }
 
-export const STATE_VERSION = 1;
+/**
+ * 2: records may hold `ports` and `services`. A wtc that only knows version
+ * 1 would compute other ports for the same stack, so it must refuse the
+ * file (NewerStateError) rather than share it. Version 1 files are read
+ * as they are and written back as version 2.
+ */
+export const STATE_VERSION = 2;
+const READABLE_VERSIONS = [1, 2];
 const LOCK_RETRY_MS = 50;
 const LOCK_TIMEOUT_MS = 10_000;
 /**
@@ -233,8 +253,16 @@ function isRecord(value: unknown): value is WorktreeRecord {
     (r.index as number) > 0 &&
     (r.id === undefined || typeof r.id === "string") &&
     (r.envFiles === undefined ||
-      (Array.isArray(r.envFiles) && r.envFiles.every((f) => typeof f === "string")))
+      (Array.isArray(r.envFiles) && r.envFiles.every((f) => typeof f === "string"))) &&
+    (r.ports === undefined || isPortMap(r.ports)) &&
+    (r.services === undefined ||
+      (Array.isArray(r.services) && r.services.every((f) => typeof f === "string")))
   );
+}
+
+function isPortMap(value: unknown): value is Record<string, number> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value).every((p) => Number.isInteger(p) && (p as number) > 0 && (p as number) <= 65535);
 }
 
 /** Thrown for a state file written by a newer wtc: never discard it. */
@@ -269,7 +297,7 @@ function parseState(file: string, text: string): Parsed {
     // (e.g. a cached MCP server). Resetting it would renumber every stack.
     throw new NewerStateError(file, d.version as number);
   }
-  if (d.version !== STATE_VERSION) {
+  if (!READABLE_VERSIONS.includes(d.version as number)) {
     return { ok: false, problem: `unsupported state version ${JSON.stringify(d.version)}` };
   }
   if (!Array.isArray(d.worktrees)) {
@@ -639,6 +667,8 @@ function assignIdentities(
       project: record.project,
       id: record.id,
       envFiles: record.envFiles,
+      ports: record.ports,
+      services: record.services,
     });
   }
 
@@ -715,20 +745,13 @@ export function forgetRecords(commonDir: string, projects: string[]): void {
 }
 
 /**
- * Remember env files wtc wrote into the worktree at `wtPath` (absolute, or
- * relative to the worktree), merged with — and deduplicated against — those
- * already recorded. Stored repo-relative with `/` separators. Clean treats
- * exactly these as wtc's own changes, so they never make a worktree dirty.
- * A worktree without a record (registry not persisted yet) is skipped.
+ * Change the record of the worktree at `wtPath` under the lock. `change`
+ * returns true when it modified the record. A worktree without a record
+ * (registry not persisted yet) is skipped.
  */
-export function recordEnvFiles(commonDir: string, wtPath: string, files: string[]): void {
+function updateRecord(commonDir: string, wtPath: string, change: (record: WorktreeRecord) => boolean): void {
   if (!fs.existsSync(stateFile(commonDir))) return;
   const root = path.resolve(wtPath);
-  const rel = files
-    .map((f) => (path.isAbsolute(f) ? path.relative(root, f) : path.normalize(f)))
-    .filter((f) => f !== "" && f !== "." && !escapesRoot(f))
-    .map((f) => f.split(path.sep).join("/"));
-  if (rel.length === 0) return;
   // Identify the worktree before locking (may ask git).
   const adminDir = worktreeAdminDir(root);
   const wt: LiveWorktree = {
@@ -746,9 +769,37 @@ export function recordEnvFiles(commonDir: string, wtPath: string, files: string[
     const state = peekState(commonDir);
     const record = state?.worktrees.find((r) => isRecordOf(r, wt));
     if (!state || !record) return;
+    if (change(record)) writeState(commonDir, state);
+  });
+}
+
+/**
+ * Remember env files wtc wrote into the worktree at `wtPath` (absolute, or
+ * relative to the worktree), merged with — and deduplicated against — those
+ * already recorded. Stored repo-relative with `/` separators. Clean treats
+ * exactly these as wtc's own changes, so they never make a worktree dirty.
+ */
+export function recordEnvFiles(commonDir: string, wtPath: string, files: string[]): void {
+  const root = path.resolve(wtPath);
+  const rel = files
+    .map((f) => (path.isAbsolute(f) ? path.relative(root, f) : path.normalize(f)))
+    .filter((f) => f !== "" && f !== "." && !escapesRoot(f))
+    .map((f) => f.split(path.sep).join("/"));
+  if (rel.length === 0) return;
+  updateRecord(commonDir, wtPath, (record) => {
     const merged = [...new Set([...(record.envFiles ?? []), ...rel])];
-    if (record.envFiles && merged.length === record.envFiles.length) return;
+    if (record.envFiles && merged.length === record.envFiles.length) return false;
     record.envFiles = merged;
-    writeState(commonDir, state);
+    return true;
+  });
+}
+
+/** Remember which services `start` was limited to for the worktree at `wtPath` (null: all of them). */
+export function recordServices(commonDir: string, wtPath: string, services: string[] | null): void {
+  updateRecord(commonDir, wtPath, (record) => {
+    if (JSON.stringify(record.services ?? null) === JSON.stringify(services)) return false;
+    if (services) record.services = services;
+    else delete record.services;
+    return true;
   });
 }

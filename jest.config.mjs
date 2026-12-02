@@ -16,5 +16,8 @@ export default {
     ],
   },
   testMatch: ["**/tests/**/*.test.ts"],
+  // Many tests run git and a fake container engine as child processes: on a
+  // loaded machine one of them can take longer than jest's 5 seconds.
+  testTimeout: 30000,
   collectCoverageFrom: ["src/**/*.ts", "!src/cli.ts"],
 };

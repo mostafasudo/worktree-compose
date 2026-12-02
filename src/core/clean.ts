@@ -3,7 +3,7 @@ import path from "node:path";
 import { buildContext, getEnvTargets } from "../context.js";
 import { runSafe, run } from "../utils/exec.js";
 import { isWithin } from "../utils/paths.js";
-import { getDockerfiles, resolveSyncEntries } from "../sync/files.js";
+import { getDockerfiles, resolveSyncEntries, trackedPaths } from "../sync/files.js";
 import { getStatusPaths } from "../git/status.js";
 import { samePath } from "../git/worktree.js";
 import { forgetRecords } from "../state/registry.js";
@@ -97,7 +97,9 @@ function mirrorsMain(repoRoot: string, wtPath: string, rel: string): boolean {
  * - the env files wtc writes: `<dir>/<envFile>` for the root and each
  *   configured workspace, plus whatever the worktree's last `start` wrote
  *   (`--env`/`--workspace` may name others) — not every `.env.*` file, so an
- *   edited `.env.test` or `apps/x/.env.production` is the user's work;
+ *   edited `.env.test` or `apps/x/.env.production` is the user's work, and
+ *   never one the branch tracks: wtc does not write those, so an edit there
+ *   is the user's;
  * - compose sources (incl. includes), synced Dockerfiles and files under
  *   `sync` entries, but only while they are byte-identical to the main
  *   checkout's copy, i.e. exactly what start's sync wrote. An edit made in
@@ -127,9 +129,13 @@ export function managedPathMatcher(
     envPaths.add(ctx.config.envFile ?? ".env");
   }
 
+  // wtc never writes an env file the branch tracks, so a change to one is the user's
+  // work (when git cannot say, it counts as theirs too).
+  const trackedEnv = trackedPaths(wtPath, [...envPaths]);
+
   return (rel: string) => {
     const p = rel.replace(/\/+$/, "");
-    if (envPaths.has(p)) return true;
+    if (envPaths.has(p)) return trackedEnv !== null && !trackedEnv.has(path.normalize(p));
     const synced = mirrored.has(p) || prefixes.some((pre) => p === pre || p.startsWith(`${pre}/`));
     return synced && mirrorsMain(ctx.repoRoot, wtPath, p);
   };

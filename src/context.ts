@@ -1,15 +1,15 @@
 import path from "node:path";
-import { detectComposeFile } from "./compose/detect.js";
-import { parseComposeFile } from "./compose/parse.js";
+import { resolveComposeRoots } from "./compose/detect.js";
+import type { ComposeRoots } from "./compose/detect.js";
+import { parseComposeFiles } from "./compose/parse.js";
 import { resolveEngine } from "./compose/engine.js";
 import { createStackProbe } from "./compose/status.js";
 import {
   composeIsolationWarnings,
-  portCollisionWarnings,
   rawPortWarnings,
   remapNotes,
 } from "./compose/isolation.js";
-import { decideRemap } from "./compose/override.js";
+import { decideRemap, remapBlocker } from "./compose/override.js";
 import { extractPortMappings } from "./ports/extract.js";
 import { loadConfig } from "./config.js";
 import { assertMainCheckout, getRepoInfo, listRepoWorktrees } from "./git/repo.js";
@@ -82,6 +82,15 @@ export interface WtcContext {
   repoName: string;
   cwd: string;
   composeFile: ComposeFile;
+  /** The compose files compose is given, in the main checkout (one unless `composeFile` lists several). */
+  composeRoots: string[];
+  /**
+   * Compose would not pick these files by itself from the repository root
+   * (a custom name, a subdirectory, several files): every call names them.
+   */
+  composeIsCustom: boolean;
+  /** Those files relative to the repository root when `composeIsCustom`, else empty. */
+  customComposeRoots: string[];
   /** False only with `allowMissingCompose` when no compose file exists. */
   hasComposeFile: boolean;
   portMappings: PortMapping[];
@@ -110,6 +119,17 @@ export interface WtcContext {
   remap: RemapTargets | null;
   /** What runtime remapping does, for `wtc start` (informational). */
   remapNotes: string[];
+  /**
+   * Whether wtc can remap at runtime in this repository at all (engine
+   * support, no `COMPOSE_FILE` of the user's): asked for a worktree whose
+   * own compose file differs from the main checkout's. False unless the
+   * context resolved remapping (`probeStacks` / `resolveRemap`).
+   */
+  canRemap(): boolean;
+  /** Mappings for the config's `ports` (host processes outside compose). */
+  hostPortMappings: PortMapping[];
+  /** Services of the config's `shared` that the compose file declares: worktree stacks do not run them. */
+  sharedServices: ReadonlySet<string>;
   /** Stack states (only with `probeStacks`). */
   stacks: StackProbe | null;
   /** Resolve the compose engine (lazily; throws when none is available). */
@@ -208,17 +228,41 @@ export function buildContext(
   const repoRoot = repo.mainRoot;
   const warnings: string[] = [...repo.warnings];
 
-  const composePath = detectComposeFile(repoRoot);
-  if (!composePath && !opts.allowMissingCompose) {
+  const config = resolveConfig(loadConfig(repoRoot), cli);
+  let roots: ComposeRoots;
+  try {
+    roots = resolveComposeRoots(repoRoot, config.composeFile);
+  } catch (err) {
+    // Commands that work without a compose file (promote, clean, prune) carry on without one.
+    if (!opts.allowMissingCompose) throw err;
+    warnings.push(err instanceof Error ? err.message : String(err));
+    roots = { files: [], custom: false };
+  }
+  if (roots.files.length === 0 && !opts.allowMissingCompose) {
     throw new Error(
-      `No compose file found in ${repoRoot}. Expected one of: compose.yaml, compose.yml, docker-compose.yaml, docker-compose.yml`,
+      `No compose file found in ${repoRoot}. Expected one of: compose.yaml, compose.yml, docker-compose.yaml, docker-compose.yml ` +
+        `(or set "composeFile" in .wtcrc.json to where yours is).`,
     );
   }
+  if (roots.note) warnings.push(roots.note);
+  const composePath = roots.files[0] ?? null;
   const composeFile = composePath
-    ? parseComposeFile(composePath)
+    ? parseComposeFiles(roots.files)
     : emptyComposeFile(path.join(repoRoot, "compose.yaml"));
-  const portMappings = extractPortMappings(composeFile.services);
-  const config = resolveConfig(loadConfig(repoRoot), cli);
+  const shared = sharedServices(config, composeFile);
+  const composeVars = new Set(extractPortMappings(composeFile.services).flatMap((m) => (m.envVar ? [m.envVar] : [])));
+  const clashing = Object.keys(config.ports ?? {}).filter((name) => composeVars.has(name));
+  for (const name of clashing) {
+    warnings.push(
+      `"ports.${name}" is ignored: the compose file already publishes a port through \${${name}}, which is the variable's one value.`,
+    );
+  }
+  const hostPortMappings = hostPorts(config).filter((m) => !clashing.includes(m.envVar!));
+  // A shared service runs once, in the main checkout: a worktree stack publishes no port for it.
+  const portMappings = [
+    ...extractPortMappings(composeFile.services).filter((m) => !shared.has(m.serviceName)),
+    ...hostPortMappings,
+  ];
   const portStride = config.portStride ?? 1;
   if (!Number.isInteger(portStride) || portStride < 1) {
     throw new Error(
@@ -278,38 +322,42 @@ export function buildContext(
     );
   }
 
-  const decision: RemapDecision =
-    opts.probeStacks || opts.resolveRemap
-      ? decideRemap({
-          composeFile,
-          mappings: portMappings,
-          mainRoot: repoRoot,
-          commonDir: repo.commonDir,
-          envFiles: [
-            findEnvSource(repoRoot, { dir: "", label: "root", envFileName: config.envFile ?? DEFAULT_ENV_FILE }),
-            path.join(repoRoot, DEFAULT_ENV_FILE),
-          ],
-          envOverrides: config.envOverrides,
-          engine: getEngine,
-        })
-      : { targets: null, problem: null, warnings: [] };
+  const remapResolved = Boolean(opts.probeStacks || opts.resolveRemap);
+  const customRoots = roots.custom ? roots.files.map((f) => path.relative(repoRoot, f)) : [];
+  const remapInputs = {
+    mainRoot: repoRoot,
+    commonDir: repo.commonDir,
+    composeRoots: customRoots,
+    envFiles: [
+      findEnvSource(repoRoot, { dir: "", label: "root", envFileName: config.envFile ?? DEFAULT_ENV_FILE }),
+      path.join(repoRoot, DEFAULT_ENV_FILE),
+    ],
+    envOverrides: config.envOverrides,
+    engine: getEngine,
+  };
+  const decision: RemapDecision = remapResolved
+    ? decideRemap({ composeFile, mappings: portMappings, ...remapInputs })
+    : { targets: null, problem: null, warnings: [] };
   const remap = decision.targets;
   const remapped = remap?.ports ?? [];
+  let remapPossible: boolean | null = remap ? true : decision.problem ? false : null;
+  const canRemap = (): boolean => {
+    if (!remapResolved) return false;
+    if (remapPossible === null) {
+      const blocker = remapBlocker(remapInputs);
+      remapPossible = blocker.problem === null && blocker.engine;
+    }
+    return remapPossible;
+  };
 
   const isolationWarnings = [
     ...(decision.problem ? [decision.problem] : []),
     ...decision.warnings,
     ...rawPortWarnings(portMappings, remapped),
-    ...composeIsolationWarnings(composeFile, new Set(remap?.containerNames.map((c) => c.service))),
-    ...portCollisionWarnings(
-      portMappings,
-      portStride,
-      [
-        ...reconciled.worktrees.map((w) => w.index),
-        ...reconciled.orphans.map((o) => o.index),
-        ...reconciled.unavailable.map((u) => u.index),
-      ],
-      remapped,
+    ...composeIsolationWarnings(
+      composeFile,
+      new Set(remap?.containerNames.map((c) => c.service)),
+      new Set(remap?.networks),
     ),
   ];
 
@@ -319,6 +367,10 @@ export function buildContext(
     repoName: repo.repoName,
     cwd,
     composeFile,
+    composeRoots: roots.files.length > 0 ? roots.files : [composeFile.composePath],
+    composeIsCustom: roots.custom,
+    customComposeRoots: customRoots,
+    sharedServices: shared,
     hasComposeFile: composePath !== null,
     portMappings,
     config,
@@ -331,9 +383,31 @@ export function buildContext(
     isolationWarnings,
     remap,
     remapNotes: remap ? remapNotes(remap, portMappings) : [],
+    canRemap,
+    hostPortMappings,
     stacks,
     getEngine,
   };
+}
+
+/** The config's `shared` services that exist in the compose file. */
+export function sharedServices(config: WtcConfig, composeFile: ComposeFile): Set<string> {
+  const declared = new Set(composeFile.services.map((s) => s.name));
+  return new Set((config.shared ?? []).filter((name) => declared.has(name)));
+}
+
+/** Service name host-process ports are listed under (no compose service has it: parentheses are not allowed). */
+export const HOST_PORTS_SERVICE = "(host)";
+
+/** The config's `ports` as variable mappings, so they are allocated, recorded and injected like compose's. */
+export function hostPorts(config: WtcConfig): PortMapping[] {
+  return Object.entries(config.ports ?? {}).map(([envVar, defaultPort]) => ({
+    serviceName: HOST_PORTS_SERVICE,
+    envVar,
+    defaultPort,
+    containerPort: defaultPort,
+    raw: "",
+  }));
 }
 
 /** Merge CLI overrides over the loaded config and validate it. */
@@ -376,6 +450,51 @@ export function resolveConfig(config: WtcConfig, cli: EnvCliOptions): WtcConfig 
   ) {
     throw new Error(
       `Invalid "composeCommand" config: expected a command string such as "podman compose" or an array such as ["docker-compose"].`,
+    );
+  }
+
+  if (config.ports !== undefined) {
+    const ports = config.ports;
+    if (typeof ports !== "object" || ports === null || Array.isArray(ports)) {
+      throw new Error(`Invalid "ports" config: expected an object of VARIABLE -> default port.`);
+    }
+    for (const [name, port] of Object.entries(ports)) {
+      if (!/^[A-Z_][A-Z0-9_]*$/.test(name)) {
+        throw new Error(`Invalid "ports" config: "${name}" is not an upper-case variable name such as "PORT".`);
+      }
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error(`Invalid "ports.${name}": expected a port number (got ${JSON.stringify(port)}).`);
+      }
+    }
+  }
+  for (const key of ["services", "shared"] as const) {
+    const value = config[key];
+    if (
+      value !== undefined &&
+      (!Array.isArray(value) || value.some((v) => typeof v !== "string" || v.trim() === ""))
+    ) {
+      throw new Error(`Invalid "${key}" config: expected an array of service names.`);
+    }
+  }
+  const seed = config.seedVolumes;
+  if (
+    seed !== undefined &&
+    typeof seed !== "boolean" &&
+    !(Array.isArray(seed) && seed.every((v) => typeof v === "string" && v.trim() !== ""))
+  ) {
+    throw new Error(`Invalid "seedVolumes" config: expected true, false, or an array of volume names.`);
+  }
+  if (config.rewriteEnvPorts !== undefined && typeof config.rewriteEnvPorts !== "boolean") {
+    throw new Error(`Invalid "rewriteEnvPorts" config: expected true or false.`);
+  }
+  const composeFiles = config.composeFile;
+  if (
+    composeFiles !== undefined &&
+    !(typeof composeFiles === "string" && composeFiles.trim() !== "") &&
+    !(Array.isArray(composeFiles) && composeFiles.length > 0 && composeFiles.every((f) => typeof f === "string" && f.trim() !== ""))
+  ) {
+    throw new Error(
+      `Invalid "composeFile" config: expected a repo-relative path such as "docker/compose.yml", or an array of them.`,
     );
   }
 
@@ -447,14 +566,35 @@ export function getEnvTargets(ctx: WtcContext): EnvTarget[] {
       label: "root",
       envFileName,
       overrides: ctx.config.envOverrides,
+      compose: true,
     },
   ];
+
+  // A compose file in a subdirectory makes that directory the compose project's:
+  // compose reads its `.env` for `${VAR}` values, so the worktree's ports belong there too.
+  const composeDir = path.relative(ctx.repoRoot, path.dirname(ctx.composeFile.composePath)).split(path.sep).join("/");
+  const outside = composeDir === ".." || composeDir.startsWith("../") || path.isAbsolute(composeDir);
+  if (ctx.hasComposeFile && composeDir !== "" && !outside) {
+    targets.push({
+      dir: composeDir,
+      label: `compose directory (${composeDir})`,
+      envFileName: DEFAULT_ENV_FILE,
+      compose: true,
+    });
+  }
 
   const workspaces = resolveWorkspaces(
     ctx.repoRoot,
     ctx.config.workspaces ?? [],
   );
   for (const ws of workspaces) {
+    // The compose directory's `.env` is already a target: the workspace's overrides
+    // go to that one. A workspace there with another env file is a target of its own.
+    const same = targets.find((t) => t.dir === ws.dir && t.envFileName === envFileName);
+    if (same) {
+      same.overrides = { ...same.overrides, ...findWorkspaceOverrides(ctx.config.workspaceEnvOverrides, ws, workspaces) };
+      continue;
+    }
     targets.push({
       dir: ws.dir,
       label: `workspace ${ws.name} (${ws.dir})`,

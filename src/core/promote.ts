@@ -90,8 +90,10 @@ export class PromoteConflictError extends Error {
 
 /**
  * Copy a worktree's changes (committed, staged, unstaged, untracked) into the
- * checkout wtc runs from, as uncommitted changes. Compose and env files are
- * excluded: wtc rewrites them per worktree.
+ * checkout wtc runs from, as uncommitted changes. What wtc itself put into
+ * the worktree is left out: env files it wrote, and untracked copies of the
+ * compose files. The branch's own changes to its compose and env files
+ * promote like any other.
  */
 export async function promoteWorktree(
   options: PromoteOptions,
@@ -120,7 +122,7 @@ export async function promoteWorktree(
   }
 
   const mergeBase = getMergeBase(target, wt.path);
-  const files = getChangedFiles(target, wt.path, excludes, mergeBase);
+  const files = getChangedFiles(target, wt.path, excludes, mergeBase, new Set(wt.envFiles ?? []));
   const result: PromoteResult = {
     worktree: { index: wt.index, branch: wt.branch, path: wt.path },
     target,

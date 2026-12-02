@@ -308,6 +308,24 @@ describe("runtime remapping of hardcoded ports and container_name", () => {
     ]);
   });
 
+  it("keeps a network's subnet when the user's compose override gives a service a fixed address on it", () => {
+    const targets = {
+      ports: [],
+      containerNames: [],
+      networks: ["backend", "edge"],
+      staticIps: [{ service: "db", network: "backend" }, { service: "proxy", network: "edge" }],
+    };
+    write(tmp, "compose.override.yaml", "services:\n  web:\n    networks:\n      backend:\n        ipv4_address: 10.5.0.20\n");
+
+    const result = withoutUserOverride(targets, tmp);
+
+    expect(result.targets.networks).toEqual(["edge"]);
+    expect(result.targets.staticIps).toEqual([{ service: "proxy", network: "edge" }]);
+    expect(result.warnings).toEqual([
+      'Network "backend": compose.override.yaml gives a service a fixed address on it, so wtc keeps its subnet (two stacks cannot use the same one).',
+    ]);
+  });
+
   it("sees ports the user's compose override sets through a YAML merge key", () => {
     const { composeFile, mappings } = model();
     const { targets } = remapCandidates(composeFile, mappings);

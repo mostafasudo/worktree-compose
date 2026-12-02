@@ -1,15 +1,41 @@
 import Table from "cli-table3";
 import chalk from "chalk";
-import { listWorktrees } from "../core/list.js";
+import { listWorktrees, worktreeLabel } from "../core/list.js";
 import type { ListRow } from "../core/list.js";
+import type { WorktreeSelector } from "../selectors.js";
 import { print, warn } from "../utils/log.js";
+
+/** `kibana exited (1)`, `web unhealthy`: the services that keep a stack from being fully up, a few of them. */
+function troubled(row: ListRow): string {
+  const names = row.services
+    .filter(
+      (s) =>
+        s.health === "unhealthy" ||
+        s.health === "starting" ||
+        (s.state === "exited" && s.exitCode !== null && s.exitCode !== 0) ||
+        ["created", "restarting", "dead", "paused"].includes(s.state),
+    )
+    .map((s) =>
+      s.state === "running"
+        ? `${s.name} ${s.health}`
+        : s.state === "exited"
+          ? `${s.name} exited (${s.exitCode})`
+          : `${s.name} ${s.state}`,
+    );
+  if (names.length === 0) return "";
+  return `: ${names.slice(0, 3).join(", ")}${names.length > 3 ? `, +${names.length - 3}` : ""}`;
+}
 
 function renderStatus(row: ListRow): string {
   switch (row.status) {
     case "up":
-      return chalk.green("up");
+      return row.health === "unhealthy"
+        ? chalk.red(`up, unhealthy${troubled(row)}`)
+        : row.health === "starting"
+          ? chalk.yellow(`up, starting${troubled(row)}`)
+          : chalk.green("up");
     case "partial":
-      return chalk.yellow(`partial ${row.running}/${row.total}`);
+      return chalk.yellow(`partial ${row.running}/${row.total}${troubled(row)}`);
     case "exited":
       return chalk.yellow("exited");
     case "down":
@@ -20,9 +46,9 @@ function renderStatus(row: ListRow): string {
 }
 
 export async function listCommand(
-  options: { json?: boolean; quiet?: boolean } = {},
+  options: { json?: boolean; quiet?: boolean; worktrees?: WorktreeSelector[] } = {},
 ): Promise<void> {
-  const result = listWorktrees({ live: true });
+  const result = listWorktrees({ live: true }, { worktrees: options.worktrees });
 
   if (options.json) {
     // Keep stdout machine-readable: warnings go to stderr.
@@ -46,6 +72,21 @@ export async function listCommand(
     return;
   }
 
+  // A stack with twenty ports does not fit on a line: the last two columns wrap
+  // within the terminal's width.
+  const width = Math.max(process.stdout.columns || 160, 100);
+  const widest = (values: string[], cap: number) => Math.min(cap, Math.max(...values.map((v) => v.length))) + 2;
+  const labels = result.rows.map((r) => {
+    const label = worktreeLabel(r);
+    return r.orphan ? `${label} (removed)` : r.unavailable ? `${label} (${r.unavailable})` : label;
+  });
+  const fixed = [
+    7,
+    widest(["Branch", ...labels, "main"], 40),
+    widest(["Status", ...result.rows.map((r) => `partial 00/00${troubled(r)}`)], 34),
+    widest(["URL", ...result.rows.map((r) => r.url ?? "-")], 34),
+  ];
+  const portsWidth = Math.max(24, width - fixed.reduce((a, b) => a + b, 0) - 6);
   const table = new Table({
     head: [
       chalk.white("Index"),
@@ -54,6 +95,8 @@ export async function listCommand(
       chalk.white("URL"),
       chalk.white("Ports"),
     ],
+    colWidths: [...fixed, portsWidth],
+    wordWrap: true,
   });
 
   table.push([
@@ -76,7 +119,7 @@ export async function listCommand(
           : "now the main checkout";
       table.push([
         chalk.dim(String(row.index)),
-        chalk.dim(`${row.branch} (${note})`),
+        chalk.dim(`${worktreeLabel(row)} (${note})`),
         renderStatus(row),
         chalk.dim("-"),
         chalk.dim(ports),
@@ -86,7 +129,7 @@ export async function listCommand(
     const url = row.url ?? "-";
     table.push([
       String(row.index),
-      row.branch,
+      worktreeLabel(row),
       renderStatus(row),
       row.status === "up" || row.status === "partial" ? chalk.underline(url) : chalk.dim(url),
       ports,

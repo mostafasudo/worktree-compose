@@ -1,10 +1,9 @@
+import os from "node:os";
+import path from "node:path";
 import { suggestEnvVars } from "../ports/extract.js";
-import {
-  detectCrossWorktreeCollisions,
-  recommendPortStride,
-} from "../ports/allocate.js";
+import { GENERATED_VAR_PREFIX } from "../ports/allocate.js";
+import { isWithin, realPath } from "../utils/paths.js";
 import { isProjectScopedName } from "./parse.js";
-import type { PortCollision } from "../ports/allocate.js";
 import type { PortMapping } from "../ports/types.js";
 import type { RemapTargets } from "./override.js";
 import type { ComposeFile } from "./types.js";
@@ -18,8 +17,22 @@ import type { ComposeFile } from "./types.js";
 export function composeIsolationWarnings(
   composeFile: ComposeFile,
   reset: ReadonlySet<string> = new Set(),
+  unpinned: ReadonlySet<string> = new Set(),
 ): string[] {
   const warnings: string[] = [];
+  for (const n of composeFile.pinnedNetworks ?? []) {
+    if (unpinned.has(n)) continue;
+    warnings.push(
+      `Network "${n}" pins its subnet (ipam.config) — a second stack cannot create the same subnet, so it fails to start. Remove the subnet, or let the engine choose it.`,
+    );
+  }
+  for (const svc of composeFile.services) {
+    if (svc.hostNetwork) {
+      warnings.push(
+        `Service "${svc.name}" uses network_mode: host — it listens straight on the host, so every worktree stack would use the same ports.`,
+      );
+    }
+  }
   for (const svc of composeFile.services) {
     if (svc.containerName && !isProjectScopedName(svc.containerName) && !reset.has(svc.name)) {
       warnings.push(
@@ -61,69 +74,100 @@ export function rawPortWarnings(
     );
 }
 
+/** A list for a one-line note: the first few items, then how many more there are. */
+function brief(items: string[], full: boolean, limit = 6): string {
+  if (full || items.length <= limit) return items.join(", ");
+  return `${items.slice(0, limit).join(", ")} and ${items.length - limit} more ('wtc doctor' lists them all)`;
+}
+
 /**
  * What runtime remapping does, for `wtc start` (info, not warnings: the
- * stacks no longer collide). Remapped ports have no variable, so env values
- * cannot follow them; the hint says how to give one a name.
+ * stacks no longer collide). A remapped port has no variable in the compose
+ * file; the note says under which generated name env values can use it.
+ * Long lists are cut unless `full` (doctor).
  */
-export function remapNotes(targets: RemapTargets, portMappings: PortMapping[]): string[] {
+export function remapNotes(targets: RemapTargets, portMappings: PortMapping[], full = false): string[] {
   const notes: string[] = [];
   if (targets.ports.length > 0) {
-    const suggestions = suggestEnvVars(portMappings);
     const first = targets.ports[0];
+    const name = `${GENERATED_VAR_PREFIX}${suggestEnvVars(portMappings).get(first)}`;
     notes.push(
       `Remapping hardcoded host ports per worktree at runtime (your compose file is unchanged): ` +
-        `${targets.ports.map((m) => `${m.serviceName} ${m.raw}`).join(", ")}. ` +
-        `To use one in env values, give it a variable, e.g. "\${${suggestions.get(first)}:-${first.defaultPort}}:${first.containerPort}".`,
+        `${brief(targets.ports.map((m) => `${m.serviceName} ${m.raw}`), full)}. ` +
+        `In env values each goes by a generated name, e.g. \${${name}}.`,
     );
   }
   if (targets.containerNames.length > 0) {
     notes.push(
       `Dropping fixed container names per worktree at runtime (your compose file is unchanged): ` +
-        `${targets.containerNames.map((c) => `${c.service} ("${c.name}")`).join(", ")}.`,
+        `${brief(targets.containerNames.map((c) => `${c.service} ("${c.name}")`), full)}.`,
+    );
+  }
+  if ((targets.networks ?? []).length > 0) {
+    notes.push(
+      `Dropping fixed subnets per worktree at runtime (the engine picks a free one for each stack): ` +
+        `network ${targets.networks!.map((n) => `"${n}"`).join(", ")}.`,
     );
   }
   return notes;
 }
 
 /**
- * Advisory cross-worktree collision warning over the indices actually in use
- * (live worktrees plus orphans that still reserve theirs).
+ * Host directories outside the repository that services mount read-write:
+ * every worktree stack mounts the very same one, so what they write there
+ * is shared (two databases on one data directory corrupt it). Left out:
+ * the home directory (credentials and caches are meant to be shared),
+ * sockets, and read-only mounts.
  */
-export function portCollisionWarnings(
-  portMappings: PortMapping[],
-  portStride: number,
-  indices: number[],
-  remapped: PortMapping[] = [],
-): string[] {
-  const inUse = [...new Set(indices)];
-  if (inUse.length < 2) return [];
-
-  // Collision detection is advisory; an allocation failure here must never
-  // abort the command that triggered the warning.
-  let collisions: PortCollision[];
-  try {
-    collisions = detectCrossWorktreeCollisions(portMappings, portStride, inUse, remapped);
-  } catch {
-    return [];
+export function sharedHostPaths(composeFile: ComposeFile, repoRoot: string): string[] {
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  // Bind sources are resolved against the compose file's real directory.
+  const roots = [repoRoot, realPath(repoRoot), os.homedir(), realPath(os.homedir())];
+  for (const svc of composeFile.services) {
+    for (const bind of svc.binds ?? []) {
+      if (bind.readOnly || roots.some((root) => isWithin(root, bind.source))) continue;
+      if (/\.sock$/.test(bind.source) || bind.source.startsWith("/var/run/") || bind.source.startsWith("/run/")) continue;
+      if (bind.source === path.parse(bind.source).root || /^\/(dev|proc|sys)(\/|$)/.test(bind.source)) continue;
+      const key = `${svc.name}\0${bind.source}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      warnings.push(
+        `Service "${svc.name}" mounts the host path ${bind.source} read-write — every worktree stack mounts the same one, so what they write there is shared (not isolated).`,
+      );
+    }
   }
-  if (collisions.length === 0) return [];
+  return warnings;
+}
 
-  const examples = collisions
-    .slice(0, 3)
-    .map(
-      (c) =>
-        `${c.port} (wt${c.a.worktreeIndex}/${c.a.serviceName} ↔ wt${c.b.worktreeIndex}/${c.b.serviceName})`,
-    )
-    .join(", ");
-  const recommended = recommendPortStride(portMappings, Math.max(...inUse), remapped);
-  const fix =
-    recommended > 0
-      ? `Set "portStride": ${recommended} in .wtcrc.json (or package.json#wtc) to resolve.`
-      : `No single portStride resolves this — check for services sharing the same default port.`;
+/** Hosts under which a container's environment can only mean "a port published on this machine". */
+const PUBLISHED_HOST = /(?<![A-Za-z0-9_.-])(127\.0\.0\.1|host\.docker\.internal):(\d+)(?!\d)/g;
 
-  return [
-    `Cross-worktree port collisions detected with portStride=${portStride} ` +
-      `across worktrees ${inUse.sort((a, b) => a - b).join(", ")}: ${collisions.length} collision(s), e.g. ${examples}. ${fix}`,
-  ];
+/**
+ * `environment` values that name a host port the service's stack publishes
+ * (`PLAINTEXT://127.0.0.1:9092` as a broker's advertised address): a
+ * worktree stack publishes another port, so clients on the host that follow
+ * the value reach the main checkout's stack. `localhost` and `0.0.0.0` are
+ * left out — in a container's environment they mostly mean the container
+ * itself, or the address it listens on.
+ */
+export function hostPortsInEnvironment(composeFile: ComposeFile, mappings: PortMapping[]): string[] {
+  const published = new Map<number, PortMapping>();
+  for (const m of mappings) if (!m.range) published.set(m.defaultPort, m);
+  const suggestions = suggestEnvVars(mappings);
+  const warnings: string[] = [];
+  for (const svc of composeFile.services) {
+    for (const [key, value] of Object.entries(svc.environment ?? {})) {
+      for (const match of value.matchAll(PUBLISHED_HOST)) {
+        const mapping = published.get(Number(match[2]));
+        if (!mapping) continue;
+        const name = mapping.envVar ?? `${GENERATED_VAR_PREFIX}${suggestions.get(mapping)}`;
+        warnings.push(
+          `Service "${svc.name}": ${key} names ${match[1]}:${match[2]}, the port "${mapping.serviceName}" publishes in the main checkout (in a worktree: \${${name}}).`,
+        );
+        break;
+      }
+    }
+  }
+  return warnings;
 }

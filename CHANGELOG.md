@@ -4,6 +4,57 @@ All notable changes to worktree-compose (`wtc`) are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-02
+
+`wtc` now starts complex projects without configuration, and a coding agent can run its whole loop through it. Several defaults changed, which makes this a major release: see [Upgrading from 1.x](#upgrading-from-1x).
+
+### Added
+
+- **Ports are kept, and never collide.** A stack's host ports are recorded with the worktree in `.git/wtc/state.json` and stay the same from then on. A new port starts from the formula and moves to the next free one when it is taken: by another worktree, by another repository's stack, or by anything listening on the host. Clustered default ports no longer need `portStride`, and changing it no longer moves existing stacks. When a port a stopped stack held has been taken meanwhile, `start` moves it and says so.
+- **Fixed subnets are dropped at runtime.** A network with `ipam.config` (a pinned subnet) made every worktree stack fail with "Pool overlaps", since the main checkout's stack already has the subnet. The generated override resets it (and the services' `ipv4_address` / `ipv6_address` on it), so the engine picks a free one.
+- **A worktree runs its own compose file.** The stack's ports and remapping are read from the worktree's compose file, so a branch can add a service, change a port or edit a Dockerfile and start it.
+- **Untracked files the stack needs are copied.** Bind-mount sources, `env_file` entries and secret or config files that git does not track (local certificates, `config/local.env`) are copied from the main checkout where a worktree lacks them: never over an existing file, and never into a directory the worktree already has. So are the untracked files `.worktreeinclude` lists, and the untracked files of a directory git tracks only in part (a `certs/` with a tracked `.gitkeep`). A service's data (a database file or directory, a directory mounted at `/var/lib/…` or `…/data`) and a directory over 2000 files or 200 MB are not copied unasked (list them in `sync`). Copies use copy-on-write clones where the filesystem has them.
+- **Env values follow the worktree's ports.** `localhost:<port>` (also `127.0.0.1`, `0.0.0.0`, `[::1]`, `host.docker.internal`, `*.localhost`) in a worktree's env files is pointed at the worktree's own port, so a `DATABASE_URL` or `BASE_URL` reaches this stack without an override. For a tracked env file the rewritten values go to its `.local` sibling, and those of the files development reads (`.env`, `.env.development`) to `.env.local` as well. `rewriteEnvPorts: false` turns it off.
+- **Every port has a name.** A hardcoded port goes by `WTC_<SERVICE>_PORT` (`WTC_WEB_PORT`, `WTC_WEB_443_PORT`) in `envOverrides`, in the env file and in compose's environment. An override that names a port variable `wtc` does not have gets a warning instead of being written as it is.
+- **Other untracked env files** next to the configured one (`.env.local`…) are copied into a worktree that has none.
+- `wtc down [worktrees...]` removes one worktree's stack (`compose down -v`; `--keep-volumes` keeps the data) and leaves everyone else's alone. The worktree keeps its index and ports.
+- `wtc exec <service> <command...>`, `wtc logs [services...]` and `wtc compose <args...>` run on a worktree's stack from any directory (`-w <worktree>` for another one). They reach the worktree's own containers, where a `docker exec web` copied from a project's scripts reaches the main checkout's.
+- `wtc start --wait` returns once every service is running and healthy (or has finished with exit code 0), and fails with the services that are not, and their last log lines. `--wait-timeout <seconds>` (default 300). A `start` that fails says which services failed and shows their logs.
+- `wtc start --service <name>` (repeatable) brings up only those services and what they depend on. The selection is remembered for the worktree; `--all-services` forgets it. The `services` config sets a default.
+- `shared` config: services a worktree stack does not run. It reaches the main checkout's instance under the same name (`wtc` connects that container to the stack's networks before the stack starts). For heavy infrastructure such as search or queues.
+- `seedVolumes` config and `wtc start --seed`: copy the main checkout stack's named volumes into a worktree stack the first time it starts, so it begins with the same database and caches. Only volumes the started services mount are copied, and only while every container writing to the source could be paused.
+- `composeFile` config: a compose file that is not at the repository root, or several to merge. Without it, the single compose file in `docker/`, `.docker/`, `compose/`, `deploy/`, `infra/` or `.devcontainer/` is found by itself. The `.env` next to such a compose file gets the worktree's ports too.
+- `ports` config: host ports for processes outside compose (`{ "PORT": 3000 }`), one value per worktree.
+- `wtc list` shows each service's state, health, exit code and ports (`services` in `--json`), a `health` for the stack, `https` URLs for services that evidently speak TLS, and a detached worktree by its directory. A stack whose one-shot service finished cleanly is `up`, not `partial`; one that lacks the container of a service it should run is `partial` and `unhealthy`. `wtc list <worktrees...>` limits it. The table wraps to the terminal.
+- `wtc doctor` reports pinned subnets, host networking, host directories every stack would share, host ports written into a service's `environment`, and the untracked files copied into worktrees.
+- MCP: `wtc_down`, `wtc_exec` and `wtc_logs`; `services`, `allServices`, `wait`, `waitTimeoutSeconds`, `seed` and `all` on `wtc_start` / `wtc_restart`, which return the started stacks as JSON; `indices` on `wtc_list`; server instructions.
+
+### Changed
+
+- **Run inside a worktree, `start`, `stop` and `restart` act on that worktree** when none is named (and say so); `--all` reaches every worktree. From the main checkout they act on all, as before. The MCP tools follow the directory the server runs in.
+- **`wtc` never changes a file the worktree's branch tracks.** Compose files and Dockerfiles are no longer copied over a worktree's tracked ones, and a tracked env file is left as it is: its values go to `<file>.local`, which services that read the tracked file through `env_file` read too. Nothing of `wtc`'s shows up in `git status`: env files it writes that git neither tracks nor ignores are listed in `.git/info/exclude`.
+- `wtc clean` counts an uncommitted edit to an env file the branch tracks as work, and keeps the worktree: `wtc` no longer writes those files, so the edit is yours.
+- `wtc promote` carries the branch's own changes to its compose files and tracked env files. Left out, as before, is what `wtc` put there: untracked env files and untracked copies of the compose files.
+- `wtc_start` and `wtc_restart` (MCP) wait for the stack by default (`wait: false` to return after `compose up`).
+- The registry is version 2. A `wtc` 1.x that shares the repository (a cached MCP server) refuses it with "upgrade wtc" rather than compute other ports for the same stacks.
+- The cross-worktree port collision warning and the `portStride` recommendation are gone: ports no longer collide.
+- `wtc doctor` no longer warns about a stopped stack's port being in use: the next start moves it.
+
+### Fixed
+
+- `wtc start` no longer loses uncommitted edits to a compose file or Dockerfile in a worktree by copying the main checkout's over them.
+- The second worktree stack of a project with clustered default ports (`8080`, `8081`…) no longer fails with "port is already allocated".
+- Two repositories no longer get the same ports for the same worktree index.
+
+### Upgrading from 1.x
+
+- **In a worktree, `start`, `stop` and `restart` without a selector mean that worktree.** Scripts that ran them from inside a worktree to reach all of them need `--all`. `wtc list` still shows every worktree.
+- **Compose files and Dockerfiles are not copied over a worktree's tracked ones any more.** To give a worktree the main checkout's newer infrastructure, merge or rebase the branch. Uncommitted or untracked files are still copied where the worktree has none, and `sync` entries as before.
+- **A tracked env file is not written to.** With a tracked `envFile` (say `.env.development`), `wtc` writes `.env.development.local`; make sure the app reads it, or point `envFile` at an untracked file it does read (such as `.env.local`). With a tracked root `.env`, a plain `docker compose` in the worktree does not see the project name: use `wtc compose`, `wtc exec` and `wtc logs`.
+- **A worktree whose tracked env or compose file still carries changes from 1.x** keeps them until you discard them (`git checkout -- <file>`). Until then `clean` keeps that worktree (the change counts as uncommitted work), `promote` leaves the env files 1.x wrote alone, and a compose file 1.x copied over a tracked one promotes like any other change, so discard it first.
+- Existing stacks keep their ports: they are recorded at the next `start` as they are.
+- `localhost:<port>` env values now follow the worktree. Remove `envOverrides` that only did that, or keep them: an override still wins.
+
 ## [1.1.2] - 2026-12-02
 
 No change to `wtc` itself: this release brings the shorter README to npm.
@@ -156,6 +207,7 @@ Thanks to [@DarellYuhu](https://github.com/DarellYuhu) for monorepo env targetin
 
 - Initial release: `wtc start`, `stop`, `restart`, `list`, `promote`, `clean`, and `mcp`; per-worktree port allocation from `${VAR:-default}` host ports; env file injection; infra file sync; `.wtcrc.json` config.
 
+[2.0.0]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.2...v2.0.0
 [1.1.2]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/mostafasudo/worktree-compose/compare/v1.0.0...v1.1.0

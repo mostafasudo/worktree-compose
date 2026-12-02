@@ -94,6 +94,59 @@ export interface PsContainer {
   running: boolean;
   /** `compose run` container (one-off), not part of the stack's services. */
   oneoff: boolean;
+  /** Compose service the container belongs to, when labelled. */
+  service: string | null;
+  /** `healthy`, `unhealthy`, `starting`, or null without a healthcheck (or when unknown). */
+  health: "healthy" | "unhealthy" | "starting" | null;
+  /** Exit code of a container that is not running, when the engine reports it. */
+  exitCode: number | null;
+  /** Host ports the container publishes. */
+  hostPorts: number[];
+}
+
+const SERVICE_LABELS = ["com.docker.compose.service", "io.podman.compose.service"];
+
+/**
+ * Host ports from a `ps` entry's `Ports`: Docker's text
+ * (`0.0.0.0:8080->80/tcp, [::]:8080->80/tcp, 9000/tcp`) or Podman's list
+ * (`[{ host_port, container_port, range }]`).
+ */
+export function parseHostPorts(ports: unknown): number[] {
+  const out = new Set<number>();
+  if (typeof ports === "string") {
+    for (const m of ports.matchAll(/:(\d+)(?:-(\d+))?->/g)) {
+      const from = Number(m[1]);
+      const to = m[2] ? Number(m[2]) : from;
+      for (let p = from; p <= to && p - from < 1024; p++) out.add(p);
+    }
+  } else if (Array.isArray(ports)) {
+    for (const entry of ports) {
+      if (!entry || typeof entry !== "object") continue;
+      const from = Number(field(entry as Record<string, unknown>, "host_port"));
+      const range = Number(field(entry as Record<string, unknown>, "range") ?? 1) || 1;
+      if (!Number.isInteger(from) || from <= 0) continue;
+      for (let p = from; p < from + Math.min(range, 1024); p++) out.add(p);
+    }
+  }
+  return [...out];
+}
+
+/** Health from a `ps` entry: Docker's `Status` text (`Up 2 minutes (healthy)`), or Podman's too. */
+function parseHealth(status: unknown): PsContainer["health"] {
+  const text = String(status ?? "").toLowerCase();
+  if (text.includes("(unhealthy)")) return "unhealthy";
+  if (text.includes("(healthy)")) return "healthy";
+  if (text.includes("health: starting") || text.includes("(starting)")) return "starting";
+  return null;
+}
+
+/** Exit code from a `ps` entry: Podman's `ExitCode`, or Docker's `Status` text (`Exited (1) 3 minutes ago`). */
+function parseExitCode(c: Record<string, unknown>, running: boolean): number | null {
+  if (running) return null;
+  const m = /exited \((\d+)\)/i.exec(String(field(c, "Status") ?? ""));
+  if (m) return Number(m[1]);
+  const code = field(c, "ExitCode");
+  return typeof code === "number" && String(field(c, "State") ?? "").toLowerCase() === "exited" ? code : null;
 }
 
 function firstName(value: unknown): string {
@@ -119,14 +172,20 @@ export function parsePsContainers(output: string): PsContainer[] {
       (labels[ONEOFF_LABEL] ?? "").toLowerCase() === "true" ||
       (project !== null && /_tmp\d+$/.test(name) && Boolean(labels["io.podman.compose.project"]));
     const state = String(field(c, "State") ?? "").toLowerCase();
+    const running = state === "running";
     return {
       id: String(field(c, "ID") ?? ""),
       name,
       project,
       workingDir: labels[WORKING_DIR_LABEL] || null,
       state,
-      running: state === "running",
+      running,
       oneoff,
+      service: SERVICE_LABELS.map((l) => labels[l]).find(Boolean) ?? null,
+      health: running ? parseHealth(field(c, "Status")) : null,
+      exitCode: parseExitCode(c, running),
+      // A paused container still holds its ports.
+      hostPorts: running || state === "paused" ? parseHostPorts(field(c, "Ports")) : [],
     };
   });
 }

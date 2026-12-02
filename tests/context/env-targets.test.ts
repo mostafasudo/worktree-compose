@@ -10,9 +10,9 @@ function writeJson(file: string, value: unknown): void {
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
 }
 
-function contextFor(repoRoot: string, config: WtcConfig): WtcContext {
-  // getEnvTargets only reads repoRoot and config.
-  return { repoRoot, config } as WtcContext;
+function contextFor(repoRoot: string, config: WtcConfig, composePath = path.join(repoRoot, "compose.yaml")): WtcContext {
+  // getEnvTargets only reads repoRoot, config, and where the compose file is.
+  return { repoRoot, config, hasComposeFile: true, composeFile: { composePath } } as WtcContext;
 }
 
 describe("getEnvTargets", () => {
@@ -37,6 +37,17 @@ describe("getEnvTargets", () => {
 
   afterEach(() => {
     fs.rmSync(repoRoot, { recursive: true });
+  });
+
+  it("adds the compose file's own directory when it is not the root: compose reads the .env there", () => {
+    const targets = getEnvTargets(
+      contextFor(repoRoot, { envFile: ".env.local" }, path.join(repoRoot, "docker/compose.yml")),
+    );
+
+    expect(targets.map((t) => [t.dir, t.envFileName, t.compose ?? false])).toEqual([
+      ["", ".env.local", true],
+      ["docker", ".env", true],
+    ]);
   });
 
   it("defaults to a single root target", () => {
