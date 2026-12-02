@@ -27,6 +27,12 @@ export interface EnvTarget {
   compose?: boolean;
 }
 
+/** Whether an env file's content carries the block wtc appends. */
+export function hasOverrideBlock(content: string): boolean {
+  const start = content.indexOf(BLOCK_START);
+  return start !== -1 && content.indexOf(BLOCK_END, start) !== -1;
+}
+
 export function stripOverrideBlock(content: string): string {
   const startIdx = content.indexOf(BLOCK_START);
   if (startIdx === -1) return content;

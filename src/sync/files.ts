@@ -82,6 +82,20 @@ export function trackedPaths(dir: string, rels: string[]): Set<string> | null {
   return result;
 }
 
+/**
+ * The untracked files at or under `rel` in `dir` (ignored ones included),
+ * relative to `dir`. Null when git cannot be asked.
+ */
+export function untrackedUnder(dir: string, rel: string): string[] | null {
+  const out = runSafe(
+    "git",
+    ["-C", dir, "ls-files", "--others", "-z", "--", `:(literal)${rel.split(path.sep).join("/")}`],
+    { trim: false },
+  );
+  if (out === null) return null;
+  return out.split("\0").filter(Boolean).map((p) => path.normalize(p));
+}
+
 /** True when git tracks `rel` in `dir`, or (for a directory) anything under it. */
 function tracksAny(tracked: Set<string> | null, rel: string): boolean {
   if (!tracked) return false;
@@ -375,6 +389,12 @@ export interface NeededFile {
   tooLarge?: boolean;
   /** A service's data, not its configuration (only for `stack` paths): never copied unasked. */
   data?: boolean;
+  /**
+   * For a directory git tracks in part (a `certs/` with a tracked `.gitkeep`
+   * and untracked certificates): its untracked files, the only ones a
+   * worktree lacks.
+   */
+  files?: string[];
 }
 
 /**
@@ -390,14 +410,24 @@ export function neededUntrackedFiles(repoRoot: string, composeFile: ComposeFile)
   const tracked = trackedPaths(repoRoot, stackPaths);
   for (const rel of stackPaths) {
     // Without git's answer nothing is copied unasked.
-    if (!tracked || tracksAny(tracked, rel)) continue;
+    if (!tracked) continue;
     const abs = path.join(repoRoot, rel);
+    const isDir = lstatQuiet(abs)?.isDirectory() === true;
+    let files: string[] | undefined;
+    if (tracksAny(tracked, rel)) {
+      // A tracked file is the branch's own. A directory git tracks in part
+      // still has files only the main checkout has.
+      if (!isDir) continue;
+      const untracked = untrackedUnder(repoRoot, rel);
+      if (!untracked || untracked.length === 0) continue;
+      files = untracked;
+    }
     if (looksLikeData(abs, mounts.get(rel))) {
       out.set(rel, { rel, reason: "stack", data: true });
       continue;
     }
-    const tooLarge = lstatQuiet(abs)?.isDirectory() === true && !smallDirectory(abs);
-    out.set(rel, { rel, reason: "stack", ...(tooLarge ? { tooLarge } : {}) });
+    const tooLarge = isDir && !smallDirectory(abs);
+    out.set(rel, { rel, reason: "stack", ...(tooLarge ? { tooLarge } : {}), ...(files ? { files } : {}) });
   }
   for (const entry of worktreeIncludePaths(repoRoot)) {
     const rel = path.normalize(entry.replace(/\/$/, ""));
@@ -470,17 +500,20 @@ export function syncWorktreeFiles(
       if (!present) (needed.data ? result.data : result.tooLarge).push(needed.rel);
       continue;
     }
-    // A directory the worktree already has is its own: nothing is merged into it
-    // (an empty one is what the engine leaves for a missing bind mount).
-    if (
-      present?.isDirectory() &&
-      lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory() &&
-      fs.readdirSync(path.join(wtPath, needed.rel)).length > 0
-    ) {
-      continue;
+    // A directory in which the worktree has untracked files of its own is the
+    // worktree's: nothing is merged into it. One that holds only what the branch
+    // tracks (a `.gitkeep`), or nothing (what the engine leaves for a missing
+    // bind mount), still lacks the main checkout's untracked files.
+    if (present?.isDirectory() && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
+      const own = untrackedUnder(wtPath, needed.rel);
+      if (!own || own.length > 0) continue;
     }
     const before = missing.copied!.length;
-    copyEntry(missing, needed.rel);
+    if (needed.files) {
+      for (const file of needed.files) copyEntry(missing, file);
+    } else {
+      copyEntry(missing, needed.rel);
+    }
     // A directory is reported once, however many files went into it.
     if (missing.copied!.length > before && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
       missing.copied!.splice(before, missing.copied!.length - before, `${needed.rel}/`);

@@ -6,6 +6,7 @@ import { withStateLock } from "../state/registry.js";
 import { trackedPaths } from "./files.js";
 import {
   findEnvSource,
+  hasOverrideBlock,
   injectPortOverrides,
   isLocalEnvFileName,
   prepareEnvFile,
@@ -77,6 +78,9 @@ export interface EnvSyncResult {
   notes: string[];
   warnings: string[];
 }
+
+/** The tracked env files a development stack reads: their worktree values also belong in `.env.local`. */
+const DEVELOPMENT_ENV_FILES = new Set([".env", ".env.development", ".env.dev"]);
 
 function rel(dir: string, name: string): string {
   return dir ? path.join(dir, name) : name;
@@ -154,6 +158,8 @@ export function syncEnvFiles(input: EnvSyncInput): EnvSyncResult {
   const candidates = new Set<string>();
   for (const [dir, targets] of dirs) {
     for (const name of envFamily(input.repoRoot, dir)) candidates.add(rel(dir, name));
+    for (const name of envFamily(input.repoRoot, dir)) candidates.add(rel(dir, `${name}.local`));
+    candidates.add(rel(dir, ".env.local"));
     for (const t of targets) {
       candidates.add(rel(dir, t.envFileName));
       candidates.add(rel(dir, `${t.envFileName}.local`));
@@ -193,11 +199,21 @@ export function syncEnvFiles(input: EnvSyncInput): EnvSyncResult {
       }
     }
 
-    // 3. Tracked env files stay as the branch has them: what would change goes to `<file>.local`.
+    // 3. Tracked env files stay as the branch has them: what would change goes to
+    //    `<file>.local`, and — where every tracked file agrees on a value — to
+    //    `.env.local` as well, the file loaders read on top of every mode's.
     const trackedFiles = new Set([
       ...envFamily(input.repoRoot, dir).map((name) => rel(dir, name)).filter(isTracked),
       ...targets.map((t) => rel(dir, t.envFileName)).filter(isTracked),
     ]);
+    /** What wtc writes into each file of this step, by worktree-relative path. */
+    const pending = new Map<string, { entries: Record<string, string>; target?: EnvTarget; siblingOf: string[] }>();
+    const want = (relPath: string) => {
+      let entry = pending.get(relPath);
+      if (!entry) pending.set(relPath, (entry = { entries: {}, siblingOf: [] }));
+      return entry;
+    };
+    const votes = new Map<string, Set<string>>();
     for (const relPath of trackedFiles) {
       const own = path.join(input.wtPath, relPath);
       const target = targets.find((t) => rel(dir, t.envFileName) === relPath);
@@ -205,69 +221,123 @@ export function syncEnvFiles(input: EnvSyncInput): EnvSyncResult {
       if (input.rewritePorts && lstatQuiet(own)?.isFile()) {
         changed = rewriteHostPorts(fs.readFileSync(own, "utf-8"), input.allocations, input.moved).changed;
       }
-      const sidecarRel = `${relPath}.local`;
-      if (!target && Object.keys(changed).length === 0) {
-        // Nothing to say for this file any more: a block wtc wrote earlier must not keep overriding it.
-        const stale = path.join(input.wtPath, sidecarRel);
-        const managed = (input.managed ?? []).includes(sidecarRel.split(path.sep).join("/"));
-        if (managed && !isTracked(sidecarRel) && lstatQuiet(stale)?.isFile()) {
-          injectPortOverrides(stale, [], undefined, { root: input.wtPath });
-          result.written.push(sidecarRel);
+      if (!target && Object.keys(changed).length === 0) continue;
+      const sibling = want(`${relPath}.local`);
+      Object.assign(sibling.entries, changed);
+      if (target) sibling.target = target;
+      sibling.siblingOf.push(relPath);
+      // Only what development reads counts for `.env.local`: a test or production
+      // file's value (a test database's URL) must not become everyone's.
+      if (DEVELOPMENT_ENV_FILES.has(path.basename(relPath))) {
+        for (const [key, value] of Object.entries(changed)) {
+          votes.set(key, (votes.get(key) ?? new Set()).add(value));
         }
-        continue;
       }
+    }
+    // A key those files give different worktree values has no single value for
+    // `.env.local`: it stays in the per-file siblings only.
+    const agreed = Object.fromEntries(
+      [...votes].filter(([, values]) => values.size === 1).map(([key, values]) => [key, [...values][0]]),
+    );
+    const localRel = rel(dir, ".env.local");
+    let alsoLocal = false;
+    if (Object.keys(agreed).length > 0 && !isTracked(localRel)) {
+      const asTarget = result.destinations.find(
+        (d) => d.file !== null && !d.sidecar && path.relative(input.wtPath, d.file) === localRel,
+      );
+      if (asTarget) {
+        asTarget.extraEntries = { ...agreed, ...asTarget.extraEntries };
+        alsoLocal = true;
+      } else {
+        const local = want(localRel);
+        alsoLocal = local.siblingOf.length === 0;
+        // As the sibling of a tracked `.env`, that file's own values come first.
+        local.entries = { ...agreed, ...local.entries };
+      }
+    }
 
-      if (isTracked(sidecarRel)) {
+    for (const [fileRel, write] of pending) {
+      const what = write.siblingOf.length > 0 ? write.siblingOf.join(" and ") : "the tracked env files";
+      if (isTracked(fileRel)) {
+        const keys = Object.keys(write.entries);
         result.warnings.push(
-          `${relPath} and ${sidecarRel} are both tracked by git, so wtc writes nothing for them: ` +
-            `${target ? "this worktree's ports and project name are" : `${Object.keys(changed).join(", ")} still point${Object.keys(changed).length === 1 ? "s" : ""} at the main checkout's ports and`} not in an env file here.`,
+          `${what} and ${fileRel} are both tracked by git, so wtc writes nothing there: ` +
+            `${write.target ? "this worktree's ports and project name are" : `${keys.join(", ")} still point${keys.length === 1 ? "s" : ""} at the main checkout's ports and`} not in an env file here.`,
         );
-        if (target) result.destinations.push({ target, file: null, sidecar: true });
+        if (write.target) result.destinations.push({ target: write.target, file: null, sidecar: true });
         continue;
       }
       // Whose file is it? One wtc copied or created is wtc's; one that was there
       // before is the user's, and wtc only keeps its block in it.
-      const sidecarAbs = path.join(input.wtPath, sidecarRel);
-      const before = lstatQuiet(sidecarAbs);
-      const posixRel = sidecarRel.split(path.sep).join("/");
+      const abs = path.join(input.wtPath, fileRel);
+      const before = lstatQuiet(abs);
       const owned =
-        !before || result.written.includes(sidecarRel) || (input.managed ?? []).includes(posixRel);
+        !before || result.written.includes(fileRel) || (input.managed ?? []).includes(fileRel.split(path.sep).join("/"));
       // A symlink there (to the main checkout's file, say) is replaced by a regular
       // file, never written through: keep what it showed.
       let linked: string | null = null;
       if (before?.isSymbolicLink()) {
         try {
-          linked = fs.readFileSync(sidecarAbs, "utf-8");
+          linked = fs.readFileSync(abs, "utf-8");
         } catch {
           linked = null;
         }
       }
-      const sidecar = prepareWritablePath(input.wtPath, sidecarRel, result.warnings, { label: `env file ${sidecarRel}` });
-      if (!sidecar) {
-        if (target) result.destinations.push({ target, file: null, sidecar: true });
+      const file = prepareWritablePath(input.wtPath, fileRel, result.warnings, { label: `env file ${fileRel}` });
+      if (!file) {
+        if (write.target) result.destinations.push({ target: write.target, file: null, sidecar: true });
         continue;
       }
-      if (!fs.existsSync(sidecar)) {
-        fs.mkdirSync(path.dirname(sidecar), { recursive: true });
-        fs.writeFileSync(sidecar, linked ?? "", "utf-8");
+      if (!fs.existsSync(file)) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, linked ?? "", "utf-8");
       }
-      result.sidecars.set(own, sidecar);
-      if (target) {
-        result.destinations.push({ target, file: sidecar, sidecar: true, extraEntries: changed, owned });
+      for (const tracked of write.siblingOf) result.sidecars.set(path.join(input.wtPath, tracked), file);
+      if (write.target) {
+        result.destinations.push({ target: write.target, file, sidecar: true, extraEntries: write.entries, owned });
       } else {
-        // Not a target: its rewritten values are all that goes into the sibling.
-        injectPortOverrides(sidecar, [], undefined, {
+        injectPortOverrides(file, [], undefined, {
           root: input.wtPath,
-          extraEntries: changed,
+          extraEntries: write.entries,
           extraOnlyIfAbsent: true,
         });
-        (owned ? result.written : result.blockOnly).push(sidecarRel);
+        (owned ? result.written : result.blockOnly).push(fileRel);
       }
+    }
+    for (const relPath of trackedFiles) {
+      const write = pending.get(`${relPath}.local`);
+      if (!write) continue;
+      const keys = Object.keys(
+        rewriteHostPorts(
+          lstatQuiet(path.join(input.wtPath, relPath))?.isFile() && input.rewritePorts
+            ? fs.readFileSync(path.join(input.wtPath, relPath), "utf-8")
+            : "",
+          input.allocations,
+          input.moved,
+        ).changed,
+      );
       result.notes.push(
-        `${relPath} is tracked by git, so wtc leaves it as it is and writes this worktree's values to ${sidecarRel}` +
-          (Object.keys(changed).length > 0 ? ` (${Object.keys(changed).join(", ")})` : "") +
+        `${relPath} is tracked by git, so wtc leaves it as it is and writes this worktree's values to ${relPath}.local` +
+          (keys.length > 0 ? ` (${keys.join(", ")})` : "") +
           `.`,
       );
+    }
+    if (alsoLocal) {
+      result.notes.push(
+        `Also wrote ${Object.keys(agreed).join(", ")} to ${localRel}, which env loaders read on top of every mode's file.`,
+      );
+    }
+
+    // A block wtc wrote on an earlier start, in a file it has nothing to say to any
+    // more, must not keep overriding: clear it.
+    const stale = [...[...trackedFiles].map((f) => `${f}.local`), localRel].filter(
+      (f) => !pending.has(f) && !isTracked(f) && !result.destinations.some((d) => d.file === path.join(input.wtPath, f)),
+    );
+    for (const fileRel of new Set(stale)) {
+      const abs = path.join(input.wtPath, fileRel);
+      if (!lstatQuiet(abs)?.isFile() || parentPlacement(input.wtPath, fileRel) !== "inside") continue;
+      if (!hasOverrideBlock(fs.readFileSync(abs, "utf-8"))) continue;
+      injectPortOverrides(abs, [], undefined, { root: input.wtPath });
     }
   }
   return result;

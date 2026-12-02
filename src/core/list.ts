@@ -18,8 +18,8 @@ export interface ListedPort {
   host: number;
   /** Port inside the container. */
   container: number;
-  /** `http(s)://localhost:<host>`. */
-  url: string;
+  /** `http(s)://localhost:<host>`, or null for a port that evidently is not HTTP (a database's, a broker's). */
+  url: string | null;
 }
 
 export interface ListedService {
@@ -121,7 +121,12 @@ export function portScheme(service: ComposeService | undefined, containerPort: n
   return "http";
 }
 
-function portUrl(service: ComposeService | undefined, a: PortAllocation): string {
+/** Container ports of services that do not speak HTTP: Postgres, MySQL, Redis, MongoDB, Kafka, AMQP, memcached, SMTP, SSH… */
+const NOT_HTTP = new Set([22, 25, 465, 587, 1025, 1433, 1521, 3306, 5432, 5672, 6379, 9042, 9092, 9094, 11211, 26257, 27017]);
+
+/** The URL a browser or an HTTP client would use for the port, or null when it is not an HTTP port. */
+function portUrl(service: ComposeService | undefined, a: PortAllocation): string | null {
+  if (NOT_HTTP.has(a.containerPort)) return null;
   return `${portScheme(service, a.containerPort)}://localhost:${a.port}`;
 }
 
@@ -134,7 +139,12 @@ export function pickUrl(allocations: PortAllocation[], services: ComposeService[
       a.serviceName.includes("app") ||
       a.serviceName.includes("ui"),
   );
-  const chosen = frontend ?? allocations[allocations.length - 1];
+  // Else the app the developer runs on the host (the config's `ports`), else the
+  // last port that could be a web page (never a database's).
+  const chosen =
+    frontend ??
+    allocations.find((a) => a.serviceName === HOST_PORTS_SERVICE) ??
+    [...allocations].reverse().find((a) => !NOT_HTTP.has(a.containerPort));
   return chosen ? portUrl(services.find((s) => s.name === chosen.serviceName), chosen) : null;
 }
 
@@ -202,12 +212,16 @@ export function listWorktrees(io: CoreIo, options: ListOptions = {}): ListResult
     const started = serviceClosure(declared, entry.services);
     const ready = readiness(started ? states.filter((s) => started.has(s.service)) : states);
     const anyRunning = states.some((s) => s.state === "running");
+    // A one-shot service that finished cleanly (a migration) is not a missing part
+    // of the stack: with everything else running, the stack is up.
+    const settled =
+      anyRunning && states.every((s) => s.state === "running" || (s.state === "exited" && s.exitCode === 0));
     return {
       index: entry.index,
       branch: entry.branch,
       path: entry.path,
       project: entry.project,
-      status: stackStatus(state),
+      status: settled ? "up" : stackStatus(state),
       running: state?.running ?? null,
       total: state?.total ?? null,
       health: !anyRunning ? null : ready.failed.length > 0 ? "unhealthy" : ready.pending.length > 0 ? "starting" : "healthy",

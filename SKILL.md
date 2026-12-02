@@ -42,7 +42,7 @@ Inside a worktree, a command without a selector acts on **that worktree only**. 
 | `wtc stop [wt...] [--all]` | `compose stop`. Containers and **all volumes are kept**; `start` resumes. |
 | `wtc restart [wt...] [same flags as start]` | `compose stop`, then start with `--remove-orphans`; changed services are recreated, volumes kept. |
 | `wtc down [wt...] [--all] [--keep-volumes]` | `compose down -v` on the selected stacks (**deletes their volumes**). Worktree, index and ports stay. |
-| `wtc list [wt...]` / `wtc ls` `[--json]` | Read-only. Rows: `index, branch, path, project, status, health, running, total, url, ports, services, detached, orphan, unavailable`. `status`: `up`, `partial`, `exited`, `down`, `?`. `health`: `healthy`, `starting`, `unhealthy`, or null. `services[]`: `name, state, health, exitCode, ports[{host, container, url}]`; state `shared` = the main checkout's instance is used. |
+| `wtc list [wt...]` / `wtc ls` `[--json]` | Read-only. Rows: `index, branch, path, project, status, health, running, total, url, ports, services, detached, orphan, unavailable`. `status`: `up`, `partial`, `exited`, `down`, `?`. `health`: `healthy`, `starting`, `unhealthy`, or null. `services[]`: `name, state, health, exitCode, ports[{host, container, url}]` (`url` is null for a non-HTTP port such as a database's); state `shared` = the main checkout's instance is used. |
 | `wtc exec [-w <wt>] <service> <command...>` | Run a command in a running service container of the stack; its exit code is passed through. |
 | `wtc logs [-w <wt>] [services...] [--tail <n>] [--since <t>] [-f]` | The stack's logs. |
 | `wtc compose [-w <wt>] <args...>` | Any compose command on the stack, with its project, files and ports (`wtc compose run --rm web bin/setup`). |
@@ -59,7 +59,8 @@ Inside a worktree, a command without a selector acts on **that worktree only**. 
 - **Compose file.** The worktree's own: a branch can add services or change ports and start them. Hardcoded host ports, `container_name` (kept as a network alias) and pinned subnets are remapped by a generated override in `.git/wtc/compose/` (Docker Compose 2.24.4+). The compose file is never edited.
 - **Untracked files.** Bind-mount sources, `env_file`s and secret / config files that git does not track, and what `.worktreeinclude` lists, are copied from main where the worktree lacks them. Not copied unasked: a service's data (database files and directories, mounts at `/var/lib/…` or `…/data`) and directories over 2000 files or 200 MB. Add those to `sync` if the worktree needs main's.
 - **Env files.** The configured env file (default `.env`) is copied fresh from main on every start; other untracked `.env*` files are copied when missing. Then `wtc` writes `COMPOSE_PROJECT_NAME`, `COMPOSE_FILE` when needed, the port variables, and `envOverrides`. `localhost:<port>` values are pointed at the worktree's ports. Edits made only in a worktree's copy of the configured env file are lost on the next start: put lasting values in main's file or in `envOverrides`.
-- **Tracked files are never written.** A tracked env file stays as the branch has it; its values go to `<file>.local` (a key that file already sets itself is left alone). If the app does not read that file, set `envFile` to an untracked file it does read (`.env.local`).
+- **Tracked files are never written.** A tracked env file stays as the branch has it; its values go to `<file>.local` (a key that file already sets itself is left alone), and those of `.env` / `.env.development` to `.env.local` as well. If the app reads neither, set `envFile` to an untracked file it does read.
+- **Plain `docker compose`** in a worktree reaches its stack from the worktree's root when the env file is `.env`; with another `envFile`, add `--env-file .env.development`. `wtc compose` needs neither.
 - **Port names.** A port written `${VAR:-8000}:8000` is `VAR`. A hardcoded one is `WTC_<SERVICE>_PORT` (`WTC_WEB_PORT`; further ports `WTC_WEB_443_PORT`). Both are in the env file and usable in `envOverrides`.
 - **Project.** `{repo}-wt-{index}-{branch}`, sanitized (`myapp-wt-1-feature-auth`). Index and project never change; removing a worktree never renumbers the others. A deleted worktree shows as `(removed)` until `wtc prune`.
 
@@ -82,7 +83,7 @@ Inside a worktree, a command without a selector acts on **that worktree only**. 
 
 ## MCP tools
 
-The server acts on the repository of the directory it starts in; started inside a worktree, tools without a worktree act on that worktree.
+Register it in Claude Code for every project with `claude mcp add --scope user wtc -- wtc mcp` (other clients: `"command": "wtc", "args": ["mcp"]`). The server acts on the repository of the directory it starts in; started inside a worktree, tools without a worktree act on that worktree.
 
 | Tool | Parameters | Notes |
 |------|-----------|-------|

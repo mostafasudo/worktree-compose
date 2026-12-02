@@ -197,9 +197,18 @@ describe("a worktree's stack, as an agent working in that worktree uses it (fake
     expect(env).toContain("DATABASE_URL=postgres://app@localhost:25433/app\n");
     expect(env).toContain("DB_PORT=25433\n");
     expect(env).toContain("WTC_WEB_PORT=28081\n");
-    // `.env.local`: the worktree's own is not touched; where there was none it is copied and rewritten.
-    expect(read(path.join(wt, ".env.local"))).toBe("TOKEN=mine\nWEBHOOK=https://app.localhost:8080/hook\n");
-    expect(read(path.join(other, ".env.local"))).toBe("TOKEN=abc\nWEBHOOK=https://app.localhost:28082/hook\n");
+    // `.env.local`: the worktree's own lines are not touched; where there was none it is copied and rewritten.
+    const mine = read(path.join(wt, ".env.local"));
+    expect(mine.startsWith("TOKEN=mine\nWEBHOOK=https://app.localhost:8080/hook\n")).toBe(true);
+    const copy = read(path.join(other, ".env.local"));
+    expect(copy.startsWith("TOKEN=abc\nWEBHOOK=https://app.localhost:28082/hook\n")).toBe(true);
+    // Both also carry, in wtc's block, the values of the tracked `.env.development` that follow the
+    // worktree's ports: `.env.local` is the file loaders read on top of every mode's.
+    expect(mine).toContain("# --- wtc port overrides ---\nBASE_URL=https://localhost:28081\nAPI_URL=http://localhost:23001/v1\n# --- end wtc ---");
+    expect(copy).toContain("BASE_URL=https://localhost:28082\n");
+    expect(reporter.lines).toContain(
+      "Also wrote BASE_URL, API_URL to .env.local, which env loaders read on top of every mode's file.",
+    );
     expect(reporter.lines).toContain("Pointed DATABASE_URL in .env at this worktree's ports.");
     // The main checkout's files are never written.
     expect(read(path.join(root, ".env"))).toBe("SECRET=main\nDATABASE_URL=postgres://app@localhost:5432/app\nDB_PORT=5432\n");
@@ -429,7 +438,7 @@ module.exports = (args) => {
     const own = read(path.join(mine, ".env.local"));
     expect(own).toContain("DATABASE_URL=postgres://my-tunnel.example.dev/app\n");
     expect(own).toContain("COMPOSE_PROJECT_NAME=");
-    expect(own).not.toContain("localhost:2");
+    expect(own).not.toMatch(/DATABASE_URL=.*localhost/);
     // The copy of the main checkout's file keeps the main checkout's override too.
     expect(read(path.join(copied, ".env.local"))).toContain("DATABASE_URL=postgres://staging.example.com/app\n");
     // A file that was the user's is not recorded as wtc's; one wtc copied is.
@@ -510,6 +519,76 @@ module.exports = (args) => {
     expect(recorded.ports.DB_PORT).toBe(25434);
   });
 
+  it("copies the untracked files of a folder git tracks only a placeholder in", async () => {
+    // As many projects keep their local certificates: `certs/.gitkeep` is tracked, the certificates are not.
+    write(root, ".gitignore", ".env\n.env.local\n/certs/*\n!/certs/.gitkeep\n/config/local.env\n");
+    write(root, "certs/.gitkeep", "");
+    git(root, "add", "-f", "certs/.gitkeep", ".gitignore");
+    git(root, "commit", "-q", "-m", "keep certs/");
+    const fresh = addWorktree(root, base, "flow-certs", "certs");
+    expect(fs.readdirSync(path.join(fresh, "certs"))).toEqual([".gitkeep"]);
+
+    await startWorktrees({ worktrees: ["certs"], build: false }, silentReporter, io(root));
+
+    expect(fs.readdirSync(path.join(fresh, "certs")).sort()).toEqual([".gitkeep", "dev.pem"]);
+    expect(git(fresh, "status", "--porcelain")).toBe("");
+
+    // Once the worktree has untracked files of its own there, the folder is its own: nothing more is mixed in.
+    write(root, "certs/later.pem", "added in main later\n");
+    await startWorktrees({ worktrees: ["certs"], build: false }, silentReporter, io(root));
+    expect(fs.readdirSync(path.join(fresh, "certs")).sort()).toEqual([".gitkeep", "dev.pem"]);
+  });
+
+  it("keeps a test or production file's values out of .env.local", async () => {
+    write(root, ".env.test", "BASE_URL=https://localhost:8080\nDATABASE_URL=postgres://app@localhost:5432/app_test\n");
+    write(root, ".env.production", "BASE_URL=https://app.example.com\n");
+    git(root, "add", ".env.test", ".env.production");
+    git(root, "commit", "-q", "-m", "more env files");
+    const fresh = addWorktree(root, base, "flow-modes", "modes");
+
+    const result = await startWorktrees({ worktrees: ["modes"], build: false }, silentReporter, io(root));
+
+    const ports = result.started[0].ports;
+    const local = read(path.join(fresh, ".env.local"));
+    // Development's values follow the worktree, in the file read on top of every mode's.
+    expect(local).toContain(`BASE_URL=https://localhost:${ports["web:8080"]}\n`);
+    expect(local).toContain(`API_URL=http://localhost:${ports.API_PORT}/v1\n`);
+    // The test database's URL belongs to test mode only: in its own sibling, never in `.env.local`.
+    expect(local).not.toContain("app_test");
+    expect(read(path.join(fresh, ".env.test.local"))).toContain(`DATABASE_URL=postgres://app@localhost:${ports.DB_PORT}/app_test`);
+    expect(fs.existsSync(path.join(fresh, ".env.production.local"))).toBe(false);
+    expect(git(fresh, "status", "--porcelain")).toBe("");
+  });
+
+  it("shows a stack whose one-shot service finished cleanly as up, and prefers the host-run app's URL", async () => {
+    write(root, ".wtcrc.json", JSON.stringify({ ports: { PORT: 3900 } }));
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    engine.setContainers([
+      podmanContainer(project, "running", wt, { service: "api", ports: [23001] }),
+      podmanContainer(project, "running", wt, { service: "db" }),
+      podmanContainer(project, "exited", wt, { service: "migrate", status: "Exited (0) 9 seconds ago" }),
+    ]);
+
+    const row = listWorktrees(io(root), { worktrees: ["feat"] }).rows[0];
+
+    expect(row).toMatchObject({ status: "up", health: "healthy", running: 2, total: 3 });
+    // `web` is a frontend by name: it wins. Without one, the app on the host would.
+    expect(row.url).toBe("http://localhost:28081");
+    const { pickUrl } = await import("../../src/core/list.js");
+    const allocation = (serviceName: string, port: number, containerPort: number) => ({
+      serviceName,
+      envVar: null,
+      port,
+      containerPort,
+      defaultPort: containerPort,
+    });
+    expect(pickUrl([allocation("api", 23001, 7000), allocation("(host)", 23901, 3900), allocation("mail", 28025, 8025)])).toBe(
+      "http://localhost:23901",
+    );
+    expect(pickUrl([allocation("api", 23001, 7000), allocation("db", 25433, 5432)])).toBe("http://localhost:23001");
+    expect(pickUrl([allocation("db", 25433, 5432)])).toBeNull();
+  });
+
   it("lists each service with its state, health and ports", async () => {
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
     engine.setContainers([
@@ -524,7 +603,8 @@ module.exports = (args) => {
     expect(row.services).toEqual([
       { name: "web", state: "running", health: "unhealthy", exitCode: null, ports: [{ host: 28081, container: 80, url: "http://localhost:28081" }] },
       { name: "api", state: "running", health: null, exitCode: null, ports: [{ host: 23001, container: 3000, url: "http://localhost:23001" }] },
-      { name: "db", state: "exited", health: null, exitCode: 2, ports: [{ host: 25433, container: 5432, url: "http://localhost:25433" }] },
+      // A database's port is not a web address.
+      { name: "db", state: "exited", health: null, exitCode: 2, ports: [{ host: 25433, container: 5432, url: null }] },
     ]);
   });
 });

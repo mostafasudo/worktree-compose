@@ -431,7 +431,7 @@ networks:
 
 Git brings a worktree everything the branch tracks. Before every start, `wtc` brings what git cannot, from the main checkout:
 
-- **Untracked files the stack reads**: bind-mount sources (`./certs:/etc/certs`), `env_file` entries, and the files of top-level `secrets:` and `configs:`, when git does not track them. Copied where the worktree has none: never over an existing file, and never into a directory the worktree already has.
+- **Untracked files the stack reads**: bind-mount sources (`./certs:/etc/certs`), `env_file` entries, and the files of top-level `secrets:` and `configs:`, when git does not track them. Copied where the worktree has none: never over an existing file, and never into a directory in which the worktree has untracked files of its own. A directory git tracks only in part (a `certs/` with a tracked `.gitkeep`) gets its untracked files.
 - **What `.worktreeinclude` lists** (gitignore syntax, at the root of the main checkout): untracked files that match, copied the same way.
 - **Compose files and Dockerfiles that git does not track** in the worktree (a local, ignored compose file): copied on every start.
 - **The paths in [`sync`](#sync)**: copied on every start, replacing what is there. Entries must stay inside the repository; absolute or `../` entries are skipped with a warning.
@@ -472,7 +472,7 @@ WTC_NGINX_PORT=28081
 # --- end wtc ---
 ```
 
-**A tracked env file is never written to.** When the branch tracks the env file (a committed `.env.development`), `wtc` leaves it exactly as the branch has it and writes what it would have changed (rewritten `localhost` values, and for the configured env file the injected keys) to its `.local` sibling, `.env.development.local`: the name dotenv loaders read on top of the file. A `.local` file that is already there keeps what it says: a key it sets itself overrides the tracked file's, so `wtc` does not write that key, and only keeps its own block in the file. A service that reads the tracked file through `env_file:` reads the sibling too. If your app does not read `.local` files, set `envFile` to an untracked file it does read (such as `.env.local`). With a tracked root `.env`, a plain `docker compose` in the worktree does not see the project name: use `wtc compose`, `wtc exec` and `wtc logs` there.
+**A tracked env file is never written to.** When the branch tracks the env file (a committed `.env.development`), `wtc` leaves it exactly as the branch has it and writes what it would have changed (rewritten `localhost` values, and for the configured env file the injected keys) to its `.local` sibling, `.env.development.local`: the name dotenv loaders read on top of the file. The rewritten values of the files development reads (`.env`, `.env.development`) also go to `.env.local`, which most loaders, and many projects' own start scripts, read on top of every mode's file; a test or production file's values never do. A `.local` file that is already there keeps what it says: a key it sets itself overrides the tracked file's, so `wtc` does not write that key, and only keeps its own block in the file. A service that reads the tracked file through `env_file:` reads the sibling too. If your app does not read `.local` files, set `envFile` to an untracked file it does read (such as `.env.local`). With a tracked root `.env`, a plain `docker compose` in the worktree does not see the project name: use `wtc compose`, `wtc exec` and `wtc logs` there.
 
 **Nothing shows up in `git status`.** Env files `wtc` writes that git neither tracks nor ignores are added to `.git/info/exclude` (the repository's local ignore file, never committed), and `wtc start` says so.
 
@@ -564,7 +564,7 @@ Use these rather than `docker exec <name>`: a `docker exec web …` copied from 
 wtc list [worktrees...] [--json]        # alias: wtc ls
 ```
 
-Every worktree (or the ones named) with its index, branch, status, URL, and ports, plus a row for main's default ports. Status is `up`, `partial` (with running/total, e.g. `partial 2/3`), `exited` (containers stopped), `down` (no containers), or `?` (no reachable engine); a stack that is up with a service still starting or unhealthy says so, naming the services. One-off `docker compose run` containers are not counted. A worktree on a detached HEAD is shown by its directory. Removed worktrees whose record remains are shown as `(removed)`; worktrees git still lists but `wtc` can't start as `(locked, missing on disk)` or `(now the main checkout)`. Read-only: it never writes the registry.
+Every worktree (or the ones named) with its index, branch, status, URL, and ports, plus a row for main's default ports. Status is `up`, `partial` (with running/total, e.g. `partial 2/3`), `exited` (containers stopped), `down` (no containers), or `?` (no reachable engine); a stack that is up with a service still starting or unhealthy says so, naming the services. A one-shot service that finished with exit code 0 (a migration) does not make a stack `partial`. One-off `docker compose run` containers are not counted. A worktree on a detached HEAD is shown by its directory. Removed worktrees whose record remains are shown as `(removed)`; worktrees git still lists but `wtc` can't start as `(locked, missing on disk)` or `(now the main checkout)`. Read-only: it never writes the registry.
 
 `--json` prints an array of rows to stdout; warnings go to stderr:
 
@@ -573,9 +573,9 @@ Every worktree (or the ones named) with its index, branch, status, URL, and port
 | `index`, `branch`, `path`, `project` | The worktree and its compose project |
 | `status`, `running`, `total` | As above |
 | `health` | `healthy` (every started service is ready), `starting`, `unhealthy` (one failed its healthcheck or exited with an error), or `null` when nothing runs |
-| `url` | The first service whose name contains `frontend`, `web`, `app`, or `ui`, else the last port. `https` when the service evidently speaks TLS on that port (its healthcheck asks for `https://`, or the port is 443 / 8443) |
+| `url` | The first service whose name contains `frontend`, `web`, `app`, or `ui`; else the first of the config's [`ports`](#ports) (the app you run on the host); else the last port that is not a database's or a broker's. `https` when the service evidently speaks TLS on that port (its healthcheck asks for `https://`, or the port is 443 / 8443) |
 | `ports` | Host ports by variable, or by `<service>:<default port>` for a hardcoded one |
-| `services` | Every service: `name`, `state` (`running`, `exited`, `created`…, `down` without a container, `shared`), `health`, `exitCode`, and `ports` (`host`, `container`, `url`) |
+| `services` | Every service: `name`, `state` (`running`, `exited`, `created`…, `down` without a container, `shared`), `health`, `exitCode`, and `ports` (`host`, `container`, `url`; `url` is `null` for a port that is not HTTP, such as Postgres's or Redis's) |
 | `detached`, `orphan`, `unavailable` | Detached HEAD; removed worktree; `"missing"`, `"main"`, or `null` |
 
 ### `wtc promote`
