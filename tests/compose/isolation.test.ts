@@ -169,10 +169,13 @@ describe("settings a second stack cannot share", () => {
       '      - "${API_PORT:-3000}:3000"',
       "    environment:",
       "      PUBLIC_URL: http://127.0.0.1:${API_PORT:-3000}",
+      // A fixed endpoint stays fixed, whatever else the value names.
+      "      ENDPOINTS: public=http://127.0.0.1:3000,internal=http://api:${API_PORT:-3000}",
     ]);
     const warnings = hostPortsInEnvironment(file, extractPortMappings(file.services));
     expect(warnings).toEqual([
       'Service "kafka": KAFKA_ADVERTISED_LISTENERS names 127.0.0.1:9092, the port "kafka" publishes in the main checkout (in a worktree: ${WTC_KAFKA_PORT}).',
+      'Service "api": ENDPOINTS names 127.0.0.1:3000, the port "api" publishes in the main checkout (in a worktree: ${API_PORT}).',
     ]);
   });
 });

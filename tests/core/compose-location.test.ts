@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { startWorktrees } from "../../src/core/start.js";
 import { stopWorktrees } from "../../src/core/stop.js";
+import { downWorktrees } from "../../src/core/down.js";
+import { composeSubcommand, resolveStackCall, runCaptured } from "../../src/core/passthrough.js";
 import { doctor } from "../../src/core/doctor.js";
 import { buildContext, resolveConfig } from "../../src/context.js";
 import { selectScope } from "../../src/selectors.js";
@@ -115,6 +117,88 @@ describe("a compose file that is not at the repository root (fake engine)", () =
     const report = await doctor({ live: false, cwd: root });
 
     expect(report.checks.map((c) => c.title)).toContain("docker/compose.yml: 1 service(s)");
+  });
+
+  it("doctor knows wtc's own COMPOSE_FILE for configured files, as start does", async () => {
+    write(root, "docker/dev.yml", 'services:\n  mail:\n    image: mailhog\n    ports:\n      - "8025:8025"\n');
+    write(root, ".wtcrc.json", JSON.stringify({ composeFile: ["docker/compose.yml", "docker/dev.yml"] }));
+    commitAll(root, "dev overlay");
+    const two = addWorktree(root, base, "infra-two", "two");
+    await startWorktrees({ worktrees: ["two"], build: false }, silentReporter, io(root));
+    // A shell that loaded the worktree's env file (direnv) carries its COMPOSE_FILE.
+    process.env.COMPOSE_FILE = recordedCalls(base)[0].composeFile!;
+
+    const report = await doctor({ live: false, cwd: two });
+
+    expect(report.checks.map((c) => c.title)).not.toContain("Runtime remapping unavailable");
+  });
+
+  it("takes a stack down by its project when its compose file is gone", async () => {
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    fs.rmSync(path.join(root, "docker/compose.yml"));
+    expect(() => buildContext({}, { cwd: root })).toThrow(/No compose file found/);
+
+    const result = await downWorktrees({ worktrees: ["feat"] }, silentReporter, io(root));
+
+    expect(result.removed.map((r) => r.project)).toEqual([project]);
+    expect(recordedCalls(base).at(-1)!.args).toBe(`-p ${project} down -v --remove-orphans`);
+  });
+
+  it("fills the .env of a compose directory whose name starts with two dots", async () => {
+    write(root, "..stack/compose.yml", 'services:\n  api:\n    image: node\n    ports:\n      - "${API_PORT:-3000}:3000"\n');
+    write(root, ".wtcrc.json", JSON.stringify({ composeFile: "..stack/compose.yml" }));
+    commitAll(root, "odd directory");
+    write(root, "..stack/.env", "API_URL=http://localhost:3000\n");
+    const odd = addWorktree(root, base, "infra-odd", "odd");
+
+    await startWorktrees({ worktrees: ["odd"], build: false }, silentReporter, io(root));
+
+    expect(fs.readFileSync(path.join(odd, "..stack/.env"), "utf-8")).toContain("API_PORT=23002\n");
+  });
+
+  it("gives a workspace that is the compose directory its overrides, and one port to a variable named twice", async () => {
+    write(root, "package.json", JSON.stringify({ name: "infra", private: true, workspaces: ["docker"] }));
+    write(root, "docker/package.json", JSON.stringify({ name: "docker" }));
+    write(
+      root,
+      ".wtcrc.json",
+      JSON.stringify({
+        workspaces: ["docker"],
+        workspaceEnvOverrides: { docker: { PUBLIC_API: "http://localhost:${API_PORT}" } },
+        ports: { API_PORT: 4000, PORT: 5000 },
+      }),
+    );
+    const reporter = new CollectingReporter();
+
+    const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, io(root));
+
+    expect(fs.readFileSync(path.join(wt, "docker/.env"), "utf-8")).toContain("PUBLIC_API=http://localhost:23001\n");
+    // The compose file already publishes through ${API_PORT}: the variable has one value.
+    expect(result.started[0].ports).toEqual({ API_PORT: 23001, PORT: 25001 });
+    expect(reporter.lines.join("\n")).toMatch(/"ports\.API_PORT" is ignored: the compose file already publishes a port through \$\{API_PORT\}/);
+  });
+
+  it("finds the compose command past compose's own options, and a dry run", () => {
+    expect(composeSubcommand(["down", "-v"])).toEqual({ command: "down", dryRun: false });
+    expect(composeSubcommand(["--ansi", "never", "down"])).toEqual({ command: "down", dryRun: false });
+    expect(composeSubcommand(["--progress=plain", "--profile", "debug", "up", "down"])).toEqual({ command: "up", dryRun: false });
+    expect(composeSubcommand(["--dry-run", "down"])).toEqual({ command: "down", dryRun: true });
+    expect(composeSubcommand(["--help"])).toEqual({ command: null, dryRun: false });
+  });
+
+  it("gives up on a compose command that ignores being stopped, instead of waiting for it", async () => {
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    engine.setComposeHook(
+      'module.exports = (args) => { if (args.includes("exec")) { process.on("SIGTERM", () => {}); require("child_process").execSync("sleep 30"); } };',
+    );
+    const call = resolveStackCall("feat", io(root));
+    const started = Date.now();
+
+    await expect(runCaptured(call, ["exec", "-T", "api", "sleep", "30"], { timeoutMs: 200, killGraceMs: 200 })).rejects.toThrow(
+      /timed out/,
+    );
+
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it("fails clearly when the configured compose file is missing", () => {

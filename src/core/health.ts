@@ -31,33 +31,57 @@ export function serviceVerdict(s: ServiceState): ServiceVerdict {
     return s.health === "starting" ? "pending" : "ready";
   }
   // A one-shot service (a migration, a seed job) that finished cleanly is done.
-  if (s.state === "exited") return s.exitCode === 0 || s.exitCode === null ? "ready" : "failed";
+  // An exit code the engine did not report proves nothing: not ready, not failed.
+  if (s.state === "exited") return s.exitCode === 0 ? "ready" : s.exitCode === null ? "pending" : "failed";
   if (s.state === "dead") return "failed";
   // created (waiting for a dependency), restarting, paused, removing…
   return "pending";
 }
 
-/** How settled a container state is: a service is described by its least settled container. */
+/** How settled a container state is: among equals, a service is described by its least settled container. */
 const STATE_ORDER = ["dead", "exited", "restarting", "created", "paused", "running"];
+/** How far from ready a verdict is. */
+const VERDICT_ORDER: ServiceVerdict[] = ["failed", "pending", "ready"];
 
 /**
  * The services `names` and everything they depend on, as `compose up
  * <names>` brings them up — or null for "every service" (no names).
+ * `left` are services the stack does not run (the shared ones): they are
+ * not part of it, and neither is what only they depend on.
  */
 export function serviceClosure(
   services: Pick<ComposeService, "name" | "dependsOn">[],
   names: readonly string[] | null | undefined,
+  left: ReadonlySet<string> = new Set(),
 ): Set<string> | null {
   if (!names || names.length === 0) return null;
   const byName = new Map(services.map((s) => [s.name, s]));
   const out = new Set<string>();
   const visit = (name: string) => {
-    if (out.has(name)) return;
+    if (out.has(name) || left.has(name)) return;
     out.add(name);
     for (const dep of Object.keys(byName.get(name)?.dependsOn ?? {})) visit(dep);
   };
   names.forEach(visit);
   return out;
+}
+
+/**
+ * The services a stack is expected to have a container for: the started
+ * selection (with what it depends on), or every service compose starts by
+ * itself — not a shared one, not one behind a profile, not one that never
+ * has a container.
+ */
+export function expectedServices(
+  services: Pick<ComposeService, "name" | "dependsOn" | "profiles" | "noContainer">[],
+  selection: readonly string[] | null | undefined,
+  shared: ReadonlySet<string> = new Set(),
+): string[] {
+  const started = serviceClosure(services, selection, shared);
+  return services
+    .filter((s) => !shared.has(s.name) && !s.noContainer)
+    .filter((s) => (started ? started.has(s.name) : (s.profiles ?? []).length === 0))
+    .map((s) => s.name);
 }
 
 /**
@@ -76,22 +100,23 @@ export function stackServices(
     if (c.project !== project || c.oneoff) continue;
     const name = c.service ?? c.name;
     if (only && !only.has(name)) continue;
+    const own: ServiceState = { service: name, state: c.state, health: c.health, exitCode: c.exitCode, ports: [...c.hostPorts] };
     const existing = byService.get(name);
     if (!existing) {
-      byService.set(name, { service: name, state: c.state, health: c.health, exitCode: c.exitCode, ports: [...c.hostPorts] });
+      byService.set(name, own);
       continue;
     }
+    // Several containers (replicas): the one furthest from ready speaks for the
+    // service — a failed one before one still starting before a ready one —
+    // and among equals the least settled.
+    const distance = (s: ServiceState) => VERDICT_ORDER.indexOf(serviceVerdict(s));
     const rank = (state: string) => (STATE_ORDER.includes(state) ? STATE_ORDER.indexOf(state) : 0);
-    if (rank(c.state) < rank(existing.state)) {
-      existing.state = c.state;
-      existing.exitCode = c.exitCode;
-    }
-    if (c.health === "unhealthy" || (c.health === "starting" && existing.health !== "unhealthy")) {
-      existing.health = c.health;
-    } else if (existing.health === null) {
-      existing.health = c.health;
-    }
-    existing.ports = [...new Set([...existing.ports, ...c.hostPorts])];
+    const worse =
+      distance(own) !== distance(existing) ? distance(own) < distance(existing) : rank(own.state) < rank(existing.state);
+    byService.set(name, {
+      ...(worse ? own : existing),
+      ports: [...new Set([...existing.ports, ...c.hostPorts])],
+    });
   }
   return [...byService.values()].sort((a, b) => a.service.localeCompare(b.service));
 }
@@ -127,6 +152,8 @@ export interface WaitOptions {
   pollMs?: number;
   /** Judge only these services (see `stackServices`). */
   only?: ReadonlySet<string> | null;
+  /** Services that must have a container: one that has none is still coming, not ready. */
+  expected?: readonly string[];
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -156,7 +183,18 @@ export async function waitForStack(
       await sleep(Math.min(opts.pollMs ?? 1000, Math.max(0, deadline - Date.now())));
       continue;
     }
-    const state = readiness(stackServices(containers, project, opts.only));
+    const services = stackServices(containers, project, opts.only);
+    // An expected service without a container is still to come — where the engine
+    // says which service a container belongs to (else none could ever match).
+    const own = containers.filter((c) => c.project === project && !c.oneoff);
+    if (own.length === 0 || own.some((c) => !!c.service)) {
+      for (const name of opts.expected ?? []) {
+        if (!services.some((s) => s.service === name)) {
+          services.push({ service: name, state: "missing", health: null, exitCode: null, ports: [] });
+        }
+      }
+    }
+    const state = readiness(services);
     if (state.ready || state.failed.length > 0) return { ...state, timedOut: false };
     const waiting = state.pending.map(describeService).join(", ");
     if (waiting !== last) {

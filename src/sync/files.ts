@@ -492,31 +492,44 @@ export function syncWorktreeFiles(
     copyEntry(run, rel);
   }
 
+  // What wtc copies unasked never stops a start: a path it cannot read or write
+  // (a directory the engine created as root) is said, and the rest goes on.
+  const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
   const missing: SyncRun = { repoRoot, wtPath, warnings, missingOnly: true, copied: [] };
-  for (const needed of neededUntrackedFiles(repoRoot, composeFile)) {
+  let neededFiles: ReturnType<typeof neededUntrackedFiles> = [];
+  try {
+    neededFiles = neededUntrackedFiles(repoRoot, composeFile);
+  } catch (err) {
+    warnings.push(`Could not work out which untracked files the stack reads: ${reason(err)}`);
+  }
+  for (const needed of neededFiles) {
     if (entries.includes(needed.rel)) continue;
-    const present = lstatQuiet(path.join(wtPath, needed.rel));
-    if (needed.data || needed.tooLarge) {
-      if (!present) (needed.data ? result.data : result.tooLarge).push(needed.rel);
-      continue;
-    }
-    // A directory in which the worktree has untracked files of its own is the
-    // worktree's: nothing is merged into it. One that holds only what the branch
-    // tracks (a `.gitkeep`), or nothing (what the engine leaves for a missing
-    // bind mount), still lacks the main checkout's untracked files.
-    if (present?.isDirectory() && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
-      const own = untrackedUnder(wtPath, needed.rel);
-      if (!own || own.length > 0) continue;
-    }
-    const before = missing.copied!.length;
-    if (needed.files) {
-      for (const file of needed.files) copyEntry(missing, file);
-    } else {
-      copyEntry(missing, needed.rel);
-    }
-    // A directory is reported once, however many files went into it.
-    if (missing.copied!.length > before && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
-      missing.copied!.splice(before, missing.copied!.length - before, `${needed.rel}/`);
+    try {
+      const present = lstatQuiet(path.join(wtPath, needed.rel));
+      if (needed.data || needed.tooLarge) {
+        if (!present) (needed.data ? result.data : result.tooLarge).push(needed.rel);
+        continue;
+      }
+      // A directory in which the worktree has untracked files of its own is the
+      // worktree's: nothing is merged into it. One that holds only what the branch
+      // tracks (a `.gitkeep`), or nothing (what the engine leaves for a missing
+      // bind mount), still lacks the main checkout's untracked files.
+      if (present?.isDirectory() && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
+        const own = untrackedUnder(wtPath, needed.rel);
+        if (!own || own.length > 0) continue;
+      }
+      const before = missing.copied!.length;
+      if (needed.files) {
+        for (const file of needed.files) copyEntry(missing, file);
+      } else {
+        copyEntry(missing, needed.rel);
+      }
+      // A directory is reported once, however many files went into it.
+      if (missing.copied!.length > before && lstatQuiet(path.join(repoRoot, needed.rel))?.isDirectory()) {
+        missing.copied!.splice(before, missing.copied!.length - before, `${needed.rel}/`);
+      }
+    } catch (err) {
+      warnings.push(`Could not copy ${needed.rel} from the main checkout: ${reason(err)}`);
     }
   }
   result.copied = missing.copied!;

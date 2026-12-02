@@ -4,8 +4,9 @@ import path from "node:path";
 import { startWorktrees } from "../../src/core/start.js";
 import { downWorktrees } from "../../src/core/down.js";
 import { listWorktrees } from "../../src/core/list.js";
+import { restartWorktrees } from "../../src/core/restart.js";
 import { mainStackContainers, sharedExtras } from "../../src/core/shared.js";
-import { defaultProjectName, helperImage, mainProjectNames } from "../../src/core/seed.js";
+import { defaultProjectName, expectedMainProjects, helperImage, mainProjectNames } from "../../src/core/seed.js";
 import { overridePath } from "../../src/compose/override.js";
 import { parseComposeFile } from "../../src/compose/parse.js";
 import { parsePsContainers } from "../../src/compose/status.js";
@@ -81,7 +82,7 @@ describe("shared services and seeded volumes (fake engine)", () => {
     // No port of its own for the shared service: it is the main checkout's.
     expect(result.started[0].ports).toEqual({ API_PORT: 23001 });
     const yaml = fs.readFileSync(overridePath(path.join(root, ".git"), project), "utf-8");
-    expect(yaml).toContain('  search:\n    profiles:\n      - "wtc-shared"');
+    expect(yaml).toContain('  search:\n    profiles: !override\n      - "wtc-shared"');
     expect(yaml).toContain('  api:\n    depends_on: !override\n      db:\n        condition: "service_started"\n');
     expect(yaml).toContain("  worker:\n    depends_on: !override {}\n");
     expect(reporter.lines).toContain("Shared with the main checkout: search");
@@ -127,6 +128,76 @@ describe("shared services and seeded volumes (fake engine)", () => {
     await expect(
       startWorktrees({ worktrees: ["feat"], build: false, services: ["search"] }, silentReporter, io(root)),
     ).rejects.toThrow(/"search" is a shared service: worktree stacks use the main checkout's instance/);
+  });
+
+  it("never lets a shared service into a selection: a remembered one that lost a name, a config that names only shared ones", async () => {
+    // Remembered from before `search` was shared, with a service the branch has since removed.
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    const state = path.join(root, ".git/wtc/state.json");
+    const saved = JSON.parse(fs.readFileSync(state, "utf-8"));
+    saved.worktrees[0].services = ["old", "search", "api"];
+    fs.writeFileSync(state, JSON.stringify(saved));
+
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+
+    expect(recordedCalls(base).at(-1)!.args).toBe(`-p ${project} up -d api`);
+
+    // Every configured service is shared: `up` without a name would start the whole stack.
+    saved.worktrees[0].services = undefined;
+    fs.writeFileSync(state, JSON.stringify(saved));
+    write(root, ".wtcrc.json", JSON.stringify({ shared: ["search"], services: ["search"] }));
+    const before = recordedCalls(base).length;
+    await expect(startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root))).rejects.toThrow(
+      /Every service selected for worktree 1 \(search\) is shared with the main checkout, so there is nothing for its stack to start/,
+    );
+    expect(recordedCalls(base)).toHaveLength(before);
+  });
+
+  it("says so, instead of starting its own copies, when the engine cannot leave a service out", async () => {
+    // No remap hook: this engine does not apply compose's !override tag.
+    engine.setComposeHook(null);
+
+    await expect(startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root))).rejects.toThrow(
+      /"shared" \(search\) cannot be applied: it takes a compose override wtc controls/,
+    );
+    expect(engine.composeLog().filter((l) => l.includes(" up "))).toEqual([]);
+  });
+
+  it("restart checks the service names before it stops anything", async () => {
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    const before = recordedCalls(base).length;
+
+    await expect(
+      restartWorktrees({ worktrees: ["feat"], build: false, services: ["ap1"] }, silentReporter, io(root)),
+    ).rejects.toThrow(/Unknown service "ap1"/);
+
+    expect(recordedCalls(base).slice(before)).toEqual([]);
+  });
+
+  it("connects the main stack's container only, when two stacks run that service from the main checkout", async () => {
+    engine.setContainers([
+      { ...(podmanContainer("shop", "running", root, { service: "search" }) as object), Id: "mainsearch" },
+      { ...(podmanContainer("experiment", "running", root, { service: "search" }) as object), Id: "othersearch" },
+    ]);
+
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+
+    expect(engine.cliLog().filter((l) => l.startsWith("network connect"))).toEqual([
+      `network connect --alias search --alias shop-search ${project}_backend mainsearch`,
+    ]);
+
+    // Neither is the stack compose would run from that directory: none is connected.
+    engine.setContainers([
+      { ...(podmanContainer("one", "running", root, { service: "search" }) as object), Id: "a" },
+      { ...(podmanContainer("two", "running", root, { service: "search" }) as object), Id: "b" },
+    ]);
+    const reporter = new CollectingReporter();
+    await startWorktrees({ worktrees: ["feat"], build: false }, reporter, io(root));
+
+    expect(engine.cliLog().filter((l) => l.startsWith("network connect"))).toHaveLength(1);
+    expect(reporter.lines.join("\n")).toMatch(
+      /Shared service "search" runs in several stacks started from the main checkout \(one, two\)/,
+    );
   });
 
   it("copies the main checkout stack's volumes into a stack that has none, and only those", async () => {
@@ -180,6 +251,98 @@ describe("shared services and seeded volumes (fake engine)", () => {
     expect(fs.existsSync(fresh)).toBe(true);
   });
 
+  const volume = (name: string, owner: string, key: string) => ({
+    Name: name,
+    Labels: { "com.docker.compose.project": owner, "com.docker.compose.volume": key },
+  });
+
+  it("copies from the stack seen running in the main checkout, before a name it would only have by default", async () => {
+    // The main checkout runs as `store` (its compose file says so, or `-p store`); a
+    // `shop_dbdata` on the same engine belongs to something else.
+    engine.setContainers([podmanContainer("store", "running", root, { service: "db" })]);
+    engine.setVolumes([volume("shop_dbdata", "shop", "dbdata"), volume("store_dbdata", "store", "dbdata")]);
+
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+
+    expect(engine.cliLog().filter((l) => l.startsWith("run ")).map((l) => /-v (\S+):\/from:ro/.exec(l)![1])).toEqual([
+      "store_dbdata",
+    ]);
+  });
+
+  it("finds the main stack by its compose file's own name when nothing of it runs", async () => {
+    write(root, "compose.yaml", `name: store\n${COMPOSE}`);
+    commitAll(root, "named");
+    const named = addWorktree(root, base, "shop-named", "named");
+    engine.setVolumes([volume("store_dbdata", "store", "dbdata")]);
+
+    await startWorktrees({ worktrees: ["named"], build: false }, silentReporter, io(root));
+
+    expect(engine.cliLog().filter((l) => l.startsWith("run ")).map((l) => /-v (\S+):\/from:ro/.exec(l)![1])).toEqual([
+      "store_dbdata",
+    ]);
+    expect(fs.existsSync(named)).toBe(true);
+    expect(expectedMainProjects([root], "store")).toEqual(["store", "shop"]);
+  });
+
+  it("does not guess between two stacks of the main checkout that both hold the volume, and copies a repeated name once", async () => {
+    write(root, ".wtcrc.json", JSON.stringify({ seedVolumes: ["dbdata", "dbdata", "cache"] }));
+    engine.setContainers([
+      podmanContainer("one", "running", root, { service: "db" }),
+      podmanContainer("two", "running", root, { service: "db" }),
+    ]);
+    engine.setVolumes([volume("one_dbdata", "one", "dbdata"), volume("two_dbdata", "two", "dbdata"), volume("one_cache", "one", "cache")]);
+    const reporter = new CollectingReporter();
+
+    await startWorktrees({ worktrees: ["feat"], build: false, services: ["api", "worker"] }, reporter, io(root));
+
+    expect(reporter.lines.join("\n")).toMatch(
+      /Volume "dbdata" exists in several stacks run from the main checkout \(one_dbdata, two_dbdata\): not seeded/,
+    );
+    expect(engine.cliLog().filter((l) => l.startsWith("volume create"))).toEqual([]);
+  });
+
+  it("copies nothing while a writer of the volume cannot be paused, and resumes the ones it paused", async () => {
+    engine.setContainers([podmanContainer("shop", "running", root, { service: "db" })]);
+    engine.setVolumes([volume("shop_dbdata", "shop", "dbdata")]);
+    engine.setWriters(["db1", "db2"]);
+    engine.failCli(["^pause db2$"]);
+    const reporter = new CollectingReporter();
+
+    await startWorktrees({ worktrees: ["feat"], build: false }, reporter, io(root));
+
+    const cli = engine.cliLog();
+    expect(cli.filter((l) => l.startsWith("run "))).toEqual([]);
+    expect(cli.filter((l) => /^(un)?pause /.test(l))).toEqual(["pause db1", "pause db2", "unpause db1"]);
+    expect(cli).toContain(`volume rm -f ${project}_dbdata`);
+    expect(reporter.lines.join("\n")).toMatch(
+      /Could not seed volume "dbdata" from shop_dbdata: could not pause container db2, which writes to it\. The stack starts with an empty one\./,
+    );
+    // The stack still starts, on an empty volume.
+    expect(recordedCalls(base).at(-1)!.args).toBe(`-p ${project} up -d`);
+  });
+
+  it("stops the start when a partly copied volume cannot be removed, and says which container stayed paused", async () => {
+    engine.setContainers([podmanContainer("shop", "running", root, { service: "db" })]);
+    engine.setVolumes([volume("shop_dbdata", "shop", "dbdata")]);
+    engine.setWriters(["db1"]);
+    engine.failCli(["^run ", "^volume rm ", "^unpause db1$"]);
+
+    await expect(startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root))).rejects.toThrow(
+      new RegExp(
+        `Could not seed volume "dbdata" from shop_dbdata \\(.*\\), and could not remove the partly filled ${project}_dbdata.*Container db1 of the main checkout's stack is still paused`,
+      ),
+    );
+    expect(recordedCalls(base)).toEqual([]);
+
+    // A container that cannot be resumed is named, with the command that resumes it.
+    engine.failCli(["^unpause db1$"]);
+    const reporter = new CollectingReporter();
+    await startWorktrees({ worktrees: ["feat"], build: false }, reporter, io(root));
+    expect(reporter.lines.join("\n")).toMatch(
+      /Container db1 of the main checkout's stack is still paused after copying "dbdata": resume it with 'podman unpause db1'/,
+    );
+  });
+
   it("does not seed with seed: false, nor when the main checkout has no such volume", async () => {
     engine.setVolumes([
       { Name: "shop_dbdata", Labels: { "com.docker.compose.project": "shop", "com.docker.compose.volume": "dbdata" } },
@@ -203,12 +366,44 @@ describe("shared services and seeded volumes (fake engine)", () => {
     expect(warnings.join("\n")).toMatch(/"pinned"[\s\S]*"nope"/);
   });
 
-  it("down lets go of the main checkout's shared containers first", async () => {
+  it("down lets go of the main checkout's shared containers first, and of nobody else's", async () => {
+    engine.setContainers([
+      { ...(podmanContainer("shop", "running", root, { service: "search" }) as object), Id: "mainsearch" },
+      // Someone else's container on the same network: wtc did not connect it.
+      { ...(podmanContainer("tools", "running", path.join(base, "tools"), { service: "proxy" }) as object), Id: "foreign" },
+    ]);
+    engine.setNetworks([
+      { Name: `${project}_backend`, Labels: { "com.docker.compose.project": project, "com.docker.compose.network": "backend" } },
+    ]);
+    engine.setNetworkMembers(["mainsearch", "foreign"]);
     await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
 
-    await downWorktrees({ worktrees: ["feat"] }, silentReporter, io(root));
+    const reporter = new CollectingReporter();
+    await downWorktrees({ worktrees: ["feat"] }, reporter, io(root));
 
-    expect(engine.cliLog().some((l) => l.startsWith(`network ls --filter label=com.docker.compose.project=${project}`))).toBe(true);
+    expect(engine.cliLog().filter((l) => l.startsWith("network disconnect"))).toEqual([
+      `network disconnect -f ${project}_backend mainsearch`,
+    ]);
+    // The fake engine's network is still listed, as a real one is while the other container holds it.
+    expect(reporter.lines.join("\n")).toMatch(
+      new RegExp(`${project}_backend is still there: a container that is not this stack's is attached`),
+    );
+  });
+
+  it("connects the shared containers again when the stack could not be removed", async () => {
+    engine.setContainers([{ ...(podmanContainer("shop", "running", root, { service: "search" }) as object), Id: "mainsearch" }]);
+    engine.setNetworks([
+      { Name: `${project}_backend`, Labels: { "com.docker.compose.project": project, "com.docker.compose.network": "backend" } },
+    ]);
+    engine.setNetworkMembers(["mainsearch"]);
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    engine.failCompose(true);
+
+    const result = await downWorktrees({ worktrees: ["feat"] }, silentReporter, io(root));
+
+    expect(result.failures).toBe(1);
+    const network = engine.cliLog().filter((l) => /^network (connect|disconnect)/.test(l));
+    expect(network.map((l) => l.split(" ")[1])).toEqual(["connect", "disconnect", "connect"]);
   });
 });
 

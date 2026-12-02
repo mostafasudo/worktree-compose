@@ -250,7 +250,14 @@ export function buildContext(
     ? parseComposeFiles(roots.files)
     : emptyComposeFile(path.join(repoRoot, "compose.yaml"));
   const shared = sharedServices(config, composeFile);
-  const hostPortMappings = hostPorts(config);
+  const composeVars = new Set(extractPortMappings(composeFile.services).flatMap((m) => (m.envVar ? [m.envVar] : [])));
+  const clashing = Object.keys(config.ports ?? {}).filter((name) => composeVars.has(name));
+  for (const name of clashing) {
+    warnings.push(
+      `"ports.${name}" is ignored: the compose file already publishes a port through \${${name}}, which is the variable's one value.`,
+    );
+  }
+  const hostPortMappings = hostPorts(config).filter((m) => !clashing.includes(m.envVar!));
   // A shared service runs once, in the main checkout: a worktree stack publishes no port for it.
   const portMappings = [
     ...extractPortMappings(composeFile.services).filter((m) => !shared.has(m.serviceName)),
@@ -566,7 +573,8 @@ export function getEnvTargets(ctx: WtcContext): EnvTarget[] {
   // A compose file in a subdirectory makes that directory the compose project's:
   // compose reads its `.env` for `${VAR}` values, so the worktree's ports belong there too.
   const composeDir = path.relative(ctx.repoRoot, path.dirname(ctx.composeFile.composePath)).split(path.sep).join("/");
-  if (ctx.hasComposeFile && composeDir !== "" && !composeDir.startsWith("..")) {
+  const outside = composeDir === ".." || composeDir.startsWith("../") || path.isAbsolute(composeDir);
+  if (ctx.hasComposeFile && composeDir !== "" && !outside) {
     targets.push({
       dir: composeDir,
       label: `compose directory (${composeDir})`,
@@ -580,8 +588,13 @@ export function getEnvTargets(ctx: WtcContext): EnvTarget[] {
     ctx.config.workspaces ?? [],
   );
   for (const ws of workspaces) {
-    // The compose directory's `.env` is already a target; a workspace there with another env file is its own.
-    if (targets.some((t) => t.dir === ws.dir && t.envFileName === envFileName)) continue;
+    // The compose directory's `.env` is already a target: the workspace's overrides
+    // go to that one. A workspace there with another env file is a target of its own.
+    const same = targets.find((t) => t.dir === ws.dir && t.envFileName === envFileName);
+    if (same) {
+      same.overrides = { ...same.overrides, ...findWorkspaceOverrides(ctx.config.workspaceEnvOverrides, ws, workspaces) };
+      continue;
+    }
     targets.push({
       dir: ws.dir,
       label: `workspace ${ws.name} (${ws.dir})`,

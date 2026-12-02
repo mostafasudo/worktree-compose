@@ -105,6 +105,21 @@ export function composeFilesIn(ctx: WtcContext, dir: string): string[] {
   return ctx.composeRoots.map((file) => path.join(dir, path.relative(ctx.repoRoot, file)));
 }
 
+/** The directory of the stack's first compose file in `dir`: where compose looks for its own override file. */
+export function composeDirIn(ctx: WtcContext, dir: string): string {
+  return path.dirname(composeFilesIn(ctx, dir)[0]);
+}
+
+/** Directories the main checkout's own stack may run from: its root, and its compose file's directory. */
+export function mainStackDirs(ctx: WtcContext): string[] {
+  return [...new Set([ctx.repoRoot, path.dirname(ctx.composeFile.composePath)])];
+}
+
+/** Compose projects of this repository's worktree stacks (never the main checkout's). */
+export function worktreeProjects(ctx: WtcContext): Set<string> {
+  return new Set([...ctx.worktrees, ...ctx.orphans, ...ctx.unavailable].map((w) => w.project));
+}
+
 /** True when a compose source file of the main checkout exists in `dir` with other content. */
 function composeDiffers(ctx: WtcContext, dir: string): boolean {
   for (const file of ctx.composeFile.sourceFiles) {
@@ -147,11 +162,10 @@ export function stackView(ctx: WtcContext, dir: string): StackView {
     let remap: RemapTargets | null = null;
     const warnings: string[] = [];
     if (ctx.canRemap()) {
+      // The worktree's own compose override is taken into account by `stackRemap`.
       const candidates = remapCandidates(composeFile, portMappings);
-      // The main checkout's own compose override counts for every stack, as it does for its compose file.
-      const filtered = withoutUserOverride(candidates.targets, ctx.repoRoot);
-      remap = remapIsEmpty(filtered.targets) ? null : filtered.targets;
-      warnings.push(...candidates.skipped, ...filtered.warnings);
+      remap = remapIsEmpty(candidates.targets) ? null : candidates.targets;
+      warnings.push(...candidates.skipped);
     }
     view = { composeFile, portMappings, remap, own: true, warnings };
   }
@@ -190,7 +204,7 @@ export function stackRemap(
       ],
     };
   }
-  const { targets, warnings } = withoutUserOverride(view.remap, dir);
+  const { targets, warnings } = withoutUserOverride(view.remap, composeDirIn(ctx, dir));
   return { targets: remapIsEmpty(targets) ? null : targets, warnings };
 }
 
@@ -438,7 +452,7 @@ export function prepareStack(
   const roots = composeFilesIn(ctx, target.dir);
   const filesWith = (override: string): string | null => {
     // Compose loads a compose override next to the file by itself only when one file is given.
-    const userOverride = roots.length === 1 ? findUserOverride(target.dir) : null;
+    const userOverride = roots.length === 1 ? findUserOverride(path.dirname(roots[0])) : null;
     return composeFileValue([...roots, ...(userOverride ? [userOverride] : []), override]);
   };
   const remap = stackRemap(ctx, target.dir, target.project, view);

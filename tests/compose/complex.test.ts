@@ -167,6 +167,76 @@ describe("what wtc reads from a compose file besides ports", () => {
     ]);
   });
 
+  it("merges a later file as compose does: replaced networks and mount points, added env files, the last name", () => {
+    const base = compose(
+      [
+        "name: store",
+        "services:",
+        "  web:",
+        "    image: x",
+        "    env_file: [base.env]",
+        "    networks:",
+        "      backend:",
+        "        ipv4_address: 10.5.0.10",
+        "    volumes:",
+        "      - cache:/app/cache",
+        "      - ./conf:/app/conf",
+        "      - data:/data",
+        "  job:",
+        "    image: x",
+        "    scale: 0",
+        "  batch:",
+        "    image: x",
+        "    deploy:",
+        "      replicas: 0",
+        "volumes:",
+        "  cache:",
+        "  conf:",
+        "  data:",
+        "networks:",
+        "  backend:",
+        "  front:",
+        "",
+      ].join("\n"),
+      "compose.yml",
+    );
+    const dev = compose(
+      [
+        "services:",
+        "  web:",
+        "    env_file:",
+        "      - path: dev.env",
+        "        required: false",
+        "    networks: !override",
+        "      - front",
+        "    volumes:",
+        "      - ./cache:/app/cache",
+        "      - conf:/app/conf",
+        "",
+      ].join("\n"),
+      "dev.yml",
+    );
+
+    const one = parseComposeFile(base);
+    const merged = parseComposeFiles([base, dev]);
+
+    const web = merged.services.find((s) => s.name === "web")!;
+    // `networks: !override` drops the earlier network, and the fixed address with it.
+    expect(one.services.find((s) => s.name === "web")).toMatchObject({ networks: ["backend"], staticIps: ["backend"] });
+    expect(web).toMatchObject({ networks: ["front"], staticIps: [] });
+    // A bind mount takes the named volume's mount point, and the other way round.
+    expect(web.binds!.map((b) => b.target)).toEqual(["/app/cache"]);
+    expect(web.volumeKeys!.sort()).toEqual(["conf", "data"]);
+    // Env files add up; a `{ path, required }` entry makes the list one wtc cannot write out again exactly.
+    expect(web.envFile).toEqual(["base.env", "dev.env"]);
+    expect(one.services.find((s) => s.name === "web")!.envFileSimple).toBe(true);
+    expect(web.envFileSimple).toBeUndefined();
+    // Services that never have a container.
+    expect(merged.services.filter((s) => s.noContainer).map((s) => s.name)).toEqual(["job", "batch"]);
+    expect(merged.projectName).toBe("store");
+    expect(parseComposeFile(compose("name: ${STACK}-x\nservices: {}\n", "vars.yml")).projectName).toBeUndefined();
+  });
+
   it("drops pinned subnets and static addresses in the override, with the other remaps", () => {
     const file = parseComposeFile(
       compose(
@@ -237,10 +307,46 @@ describe("what wtc reads from a compose file besides ports", () => {
         "    env_file:",
         '      - "/wt/.env.local"',
         "  search:",
-        "    profiles:",
+        "    profiles: !override",
         '      - "wtc-shared"',
       ].join("\n"),
     );
+  });
+
+  it("replaces a shared service's own profiles, and a whole env_file list where the order matters", () => {
+    const file = parseComposeFile(
+      compose("services:\n  api:\n    image: x\n    env_file: [base.env, local.env]\n  search:\n    image: es\n    profiles: [search]\n"),
+    );
+    const yaml = renderOverride("p", file, { ports: [], containerNames: [] }, [], {
+      shared: ["search"],
+      envFileLists: { api: ["/wt/base.env", "/wt/base.env.local", "/wt/local.env"] },
+    });
+    expect(yaml).toContain(
+      [
+        "  api:",
+        "    env_file: !override",
+        '      - "/wt/base.env"',
+        '      - "/wt/base.env.local"',
+        '      - "/wt/local.env"',
+        "  search:",
+        "    profiles: !override",
+        '      - "wtc-shared"',
+      ].join("\n"),
+    );
+  });
+
+  it("gives a hardcoded compose port its own port, even when a host process's port has the same default", () => {
+    const file = parseComposeFile(compose('services:\n  web:\n    image: x\n    ports:\n      - "3000:80"\n'));
+    const web = extractPortMappings(file.services);
+    const host = { serviceName: "(host)", envVar: "PORT", defaultPort: 3000, containerPort: 3000, raw: "" };
+    const allocations = resolveWorktreePorts([...web, host], 1, 1, web);
+
+    expect(allocations.map((a) => [a.serviceName, a.port])).toEqual([
+      ["(host)", 23001],
+      ["web", 23002],
+    ]);
+    const yaml = renderOverride("p", file, { ports: web, containerNames: [] }, allocations);
+    expect(yaml).toContain('- "23002:80"');
   });
 
   it("cuts a long list of remapped ports in the start note, and keeps it whole for doctor", () => {
@@ -298,6 +404,7 @@ describe("where the compose file is", () => {
     expect(resolveComposeRoots(dir, ["infra/stack.yml", "infra/extra.yml"])).toEqual({ files: [a, b], custom: true });
     expect(() => resolveComposeRoots(dir, "../outside.yml")).toThrow(/must be a path inside the repository/);
     expect(() => resolveComposeRoots(dir, "missing.yml")).toThrow(/"composeFile" entry "missing.yml" does not exist/);
+    expect(() => resolveComposeRoots(dir, "infra")).toThrow(/"composeFile" entry "infra" is not a file/);
     // The default file, named explicitly, is still the default.
     const root = touch("compose.yaml");
     expect(resolveComposeRoots(dir, "compose.yaml")).toEqual({ files: [root], custom: false });

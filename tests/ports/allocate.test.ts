@@ -194,6 +194,13 @@ describe("resolveWorktreePorts", () => {
     expect(mappingLabel(api)).toBe("API_PORT");
   });
 
+  it("steps aside when the project already has a variable called like a generated name", () => {
+    const declared: PortMapping = { serviceName: "proxy", envVar: "WTC_WEB_PORT", defaultPort: 9000, containerPort: 9000, raw: "${WTC_WEB_PORT:-9000}:9000" };
+    expect([...portVariables([declared, web]).values()]).toEqual(["WTC_WEB_PORT", "WTC_WEB_PORT_2"]);
+    const result = resolveWorktreePorts([declared, web], 1, 1, [web]);
+    expect(allocationEnv(result)).toEqual({ WTC_WEB_PORT: "29001", WTC_WEB_PORT_2: "28081" });
+  });
+
   it("exports generated names for compose and env files, next to the variables", () => {
     const result = resolveWorktreePorts([api, web], 1, 1, [web]);
     expect(allocationEnv(result)).toEqual({ API_PORT: "23001", WTC_WEB_PORT: "28081" });

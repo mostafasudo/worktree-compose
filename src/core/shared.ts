@@ -2,6 +2,7 @@ import { ENGINE_PROBE_TIMEOUT_MS, CommandError, run, runSafe } from "../utils/ex
 import { cliCall } from "../compose/engine.js";
 import { field, labelsOf, listContainers, parseJsonListing } from "../compose/status.js";
 import { samePath } from "../git/worktree.js";
+import { expectedMainProjects } from "./seed.js";
 import type { ComposeEngine } from "../compose/engine.js";
 import type { OverrideExtras } from "../compose/override.js";
 import type { PsContainer } from "../compose/status.js";
@@ -64,6 +65,8 @@ export interface SharedLinkInput {
   shared: ReadonlySet<string>;
   /** Directories the main checkout's stack may run from (its root; the compose file's directory). */
   mainDirs: string[];
+  /** The main compose file's own `name:`, when it sets one. */
+  mainProjectName?: string;
   /** Compose projects of this repository's worktree stacks (never the main checkout's). */
   worktreeProjects: ReadonlySet<string>;
   /** Lists the engine's containers (tests replace it). */
@@ -140,7 +143,21 @@ export function linkSharedServices(input: SharedLinkInput): { linked: string[]; 
 
   const networkNames = stackNetworkNames(input.engine, input.project);
   for (const svc of declared) {
-    const containers = running.get(svc.name) ?? [];
+    let containers = running.get(svc.name) ?? [];
+    // Two stacks run from the main checkout's directory, both with this service: only the
+    // main stack's is the shared one. Without a way to tell, none is connected.
+    const projects = [...new Set(containers.map((c) => c.project!))];
+    if (projects.length > 1) {
+      const main = expectedMainProjects(input.mainDirs, input.mainProjectName).find((n) => projects.includes(n));
+      if (!main) {
+        warnings.push(
+          `Shared service "${svc.name}" runs in several stacks started from the main checkout (${projects.join(", ")}): ` +
+            `wtc does not guess which one this stack should use, so it is not connected. Stop the others, then run 'wtc start' again.`,
+        );
+        continue;
+      }
+      containers = containers.filter((c) => c.project === main);
+    }
     if (containers.length === 0) {
       warnings.push(
         `Shared service "${svc.name}" is not running in the main checkout, so this stack cannot reach it. ` +
@@ -189,11 +206,14 @@ export function linkSharedServices(input: SharedLinkInput): { linked: string[]; 
 }
 
 /**
- * Disconnect containers of other projects from a stack's networks, so the
- * networks can be removed with the stack: the main checkout's shared
- * containers, connected by `linkSharedServices`. Best effort.
+ * Disconnect the main checkout's containers from a stack's networks, so
+ * the networks can be removed with the stack: the shared containers
+ * `linkSharedServices` connected. A container of any other project stays
+ * as it is — wtc did not connect it, and the engine then says what holds
+ * the network. Best effort; returns how many connections were removed.
  */
-export function unlinkSharedServices(engine: ComposeEngine, project: string): void {
+export function unlinkSharedServices(engine: ComposeEngine, project: string, mainDirs: string[]): number {
+  let removed = 0;
   const opts = { timeoutMs: ENGINE_PROBE_TIMEOUT_MS };
   const [lsFile, lsArgs] = cliCall(
     engine,
@@ -205,14 +225,21 @@ export function unlinkSharedServices(engine: ComposeEngine, project: string): vo
     "{{.Name}}",
   );
   const networks = (runSafe(lsFile, lsArgs, opts) ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  if (networks.length === 0) return;
+  if (networks.length === 0) return removed;
   let containers: PsContainer[];
   try {
     containers = listContainers(engine);
   } catch {
-    return;
+    return removed;
   }
-  const foreign = containers.filter((c) => c.running && c.project !== null && c.project !== project);
+  const foreign = containers.filter(
+    (c) =>
+      c.running &&
+      c.project !== null &&
+      c.project !== project &&
+      !!c.workingDir &&
+      mainDirs.some((dir) => samePath(dir, c.workingDir!)),
+  );
   for (const network of networks) {
     const [inspectFile, inspectArgs] = cliCall(
       engine,
@@ -228,7 +255,8 @@ export function unlinkSharedServices(engine: ComposeEngine, project: string): vo
     for (const c of foreign) {
       if (![...attached].some((id) => id.startsWith(c.id) || c.id.startsWith(id))) continue;
       const [file, args] = cliCall(engine, "network", "disconnect", "-f", network, c.id);
-      runSafe(file, args, opts);
+      if (runSafe(file, args, opts) !== null) removed++;
     }
   }
+  return removed;
 }

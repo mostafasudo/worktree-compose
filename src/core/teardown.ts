@@ -16,8 +16,8 @@ import {
 import { samePath } from "../git/worktree.js";
 import { listRepoWorktrees } from "../git/repo.js";
 import { recordIsLive } from "../state/registry.js";
-import { composeEnv, composeRun, prepareStack } from "./compose.js";
-import { unlinkSharedServices } from "./shared.js";
+import { composeEnv, composeRun, mainStackDirs, prepareStack, stackView, worktreeProjects } from "./compose.js";
+import { linkSharedServices, stackNetworkNames, unlinkSharedServices } from "./shared.js";
 import type { ComposeCallEnv } from "./compose.js";
 import type { ComposeEngine } from "../compose/engine.js";
 import type { Reporter } from "../utils/log.js";
@@ -98,11 +98,11 @@ export async function teardownStack(
   target: TeardownTarget,
   io: CoreIo,
   opts: { keepVolumes?: boolean } = {},
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; /** Networks of the stack that are still there: something else holds them. */ leftNetworks?: string[] }> {
   const cwd = fs.existsSync(target.path) ? target.path : ctx.repoRoot;
   // The main checkout's shared containers may sit on this stack's networks (also after
   // `shared` left the config): let go of them first, or the networks cannot be removed.
-  unlinkSharedServices(engine, target.project);
+  const unlinked = unlinkSharedServices(engine, target.project, mainStackDirs(ctx));
   const volumes = opts.keepVolumes ? [] : ["-v"];
   let env: ComposeCallEnv | undefined;
   try {
@@ -139,11 +139,30 @@ export async function teardownStack(
         const [file, args] = cliCall(engine, "volume", "rm", volume);
         runSafe(file, args, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS });
       }
-      return { ok: true };
+      // Compose leaves a network a container of another project still uses, and
+      // calls that a success: wtc does not disconnect what it did not connect.
+      const leftNetworks = [...stackNetworkNames(engine, target.project).values()];
+      return { ok: true, ...(leftNetworks.length > 0 ? { leftNetworks } : {}) };
     } catch (err) {
       firstError ??= err;
     } finally {
       if (dir !== cwd) fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  // The stack is still there, but no longer reaches its shared services: connect them again.
+  if (unlinked > 0 && ctx.sharedServices.size > 0) {
+    try {
+      linkSharedServices({
+        engine,
+        project: target.project,
+        composeFile: stackView(ctx, cwd).composeFile,
+        shared: ctx.sharedServices,
+        mainDirs: mainStackDirs(ctx),
+        mainProjectName: ctx.composeFile.projectName,
+        worktreeProjects: worktreeProjects(ctx),
+      });
+    } catch {
+      // Best effort: the next `wtc start` connects them.
     }
   }
   return {

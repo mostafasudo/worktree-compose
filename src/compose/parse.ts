@@ -71,6 +71,11 @@ function parseEnvFile(envFile: unknown): string[] | undefined {
   return undefined;
 }
 
+/** True when every `env_file` entry is a plain path. */
+function envFileIsSimple(envFile: unknown): boolean {
+  return typeof envFile === "string" || (Array.isArray(envFile) && envFile.every((e) => typeof e === "string"));
+}
+
 /** A volume source that names a host path rather than a named volume. */
 function isHostPath(source: string): boolean {
   return /^(\.{1,2}($|[\\/])|~($|[\\/])|[\\/]|[A-Za-z]:[\\/])/.test(source);
@@ -87,10 +92,14 @@ export function resolveHostPath(source: string, baseDir: string): string {
  * volumes it mounts. Sources with `${…}` are left out: their value is only
  * known to compose.
  */
-function parseVolumes(volumes: unknown, baseDir: string): { binds: BindMount[]; keys: string[] } {
+function parseVolumes(
+  volumes: unknown,
+  baseDir: string,
+): { binds: BindMount[]; keys: string[]; targets: Record<string, string> } {
   const binds: BindMount[] = [];
   const keys: string[] = [];
-  if (!Array.isArray(volumes)) return { binds, keys };
+  const targets: Record<string, string> = {};
+  if (!Array.isArray(volumes)) return { binds, keys, targets };
   for (const v of volumes) {
     let source: unknown;
     let target: unknown;
@@ -120,9 +129,10 @@ function parseVolumes(volumes: unknown, baseDir: string): { binds: BindMount[]; 
       });
     } else if (type === "volume" || type === undefined) {
       keys.push(source);
+      if (typeof target === "string") targets[target] = source;
     }
   }
-  return { binds, keys: [...new Set(keys)] };
+  return { binds, keys: [...new Set(keys)], targets };
 }
 
 /** `depends_on` in its long form: the list form means `condition: service_started`. */
@@ -168,7 +178,7 @@ function parseHealthcheck(healthcheck: unknown): string | undefined {
 }
 
 /** Networks on which a service pins its address (`ipv4_address`, `ipv6_address`). */
-function parseStaticIps(networks: unknown): string[] {
+export function parseStaticIps(networks: unknown): string[] {
   if (!networks || typeof networks !== "object" || Array.isArray(networks)) return [];
   return Object.entries(networks as Record<string, unknown>)
     .filter(([, def]) => {
@@ -240,11 +250,15 @@ function parseServicesObject(
     // `!reset` clears the attribute whatever its payload says.
     const portsReset = portsTag === "!reset";
     const nameReset = tagOf(name, "container_name") === "!reset";
-    const networks = parseServiceNetworks(s.networks);
+    const networksTag = tagOf(name, "networks");
+    const networksReset = networksTag === "!reset";
+    const networks = networksReset ? undefined : parseServiceNetworks(s.networks);
     const extendsFrom = parseExtends(s.extends);
     const containerRefs = parseContainerRefs(s);
-    const staticIps = parseStaticIps(s.networks);
+    const staticIps = networksReset ? [] : parseStaticIps(s.networks);
     const volumes = parseVolumes(s.volumes, baseDir);
+    const deploy = s.deploy && typeof s.deploy === "object" ? (s.deploy as Record<string, unknown>) : {};
+    const noContainer = s.scale === 0 || deploy.replicas === 0 || s.provider != null;
     const dependsOn = parseDependsOn(s.depends_on);
     const environment = parseEnvironment(s.environment);
     const healthcheck = parseHealthcheck(s.healthcheck);
@@ -258,16 +272,19 @@ function parseServicesObject(
       ...(extendsFrom ? { extendsFrom } : {}),
       ...(containerRefs.length > 0 ? { containerRefs } : {}),
       ...(networks ? { networks } : {}),
+      ...(networksTag === "!override" || networksReset ? { networksReplace: true } : {}),
       ...(s.network_mode != null ? { networkMode: true } : {}),
       build: parseServiceBuild(s.build),
       envFile: parseEnvFile(s.env_file),
+      ...(envFileIsSimple(s.env_file) ? { envFileSimple: true } : {}),
+      ...(noContainer ? { noContainer: true } : {}),
       ...(nameReset ? { containerNameReset: true } : {}),
       ...(!nameReset && typeof s.container_name === "string" && s.container_name
         ? { containerName: s.container_name }
         : {}),
       ...(staticIps.length > 0 ? { staticIps } : {}),
       ...(volumes.binds.length > 0 ? { binds: volumes.binds } : {}),
-      ...(volumes.keys.length > 0 ? { volumeKeys: volumes.keys } : {}),
+      ...(volumes.keys.length > 0 ? { volumeKeys: volumes.keys, volumeTargets: volumes.targets } : {}),
       ...(dependsOn ? { dependsOn } : {}),
       ...(environment ? { environment } : {}),
       ...(healthcheck ? { healthcheck } : {}),
@@ -371,6 +388,8 @@ interface ParseState {
   volumes: Map<string, ResourceDef>;
   networks: Map<string, ResourceDef>;
   fileSources: string[];
+  /** The top-level `name:` of the files compose is given. */
+  name?: string;
 }
 
 /**
@@ -432,7 +451,15 @@ function mergeService(
   const containerName = override.containerNameReset
     ? override.containerName
     : (override.containerName ?? base.containerName);
-  const networks = [...new Set([...(base.networks ?? []), ...(override.networks ?? [])])];
+  // `networks: !override` / `!reset` in the later file replaces the service's networks, fixed addresses included.
+  const networks = override.networksReplace
+    ? [...(override.networks ?? [])]
+    : [...new Set([...(base.networks ?? []), ...(override.networks ?? [])])];
+  const staticIps = override.networksReplace
+    ? [...(override.staticIps ?? [])]
+    : [...new Set([...(base.staticIps ?? []), ...(override.staticIps ?? [])])];
+  const mounts = mergeMounts(base, override);
+  const envFileSimple = (!base.envFile || base.envFileSimple === true) && (!override.envFile || override.envFileSimple === true);
   return {
     name: override.name,
     ports,
@@ -446,17 +473,19 @@ function mergeService(
       ? { containerRefs: [...new Set([...(base.containerRefs ?? []), ...(override.containerRefs ?? [])])] }
       : {}),
     ...(base.networks || override.networks ? { networks } : {}),
+    ...(base.networksReplace || override.networksReplace ? { networksReplace: true } : {}),
     ...(base.networkMode || override.networkMode ? { networkMode: true } : {}),
     build: override.build ?? base.build,
-    envFile: override.envFile ?? base.envFile,
+    envFile:
+      base.envFile || override.envFile ? [...new Set([...(base.envFile ?? []), ...(override.envFile ?? [])])] : undefined,
+    ...((base.envFile || override.envFile) && envFileSimple ? { envFileSimple: true } : {}),
+    ...((override.noContainer ?? base.noContainer) ? { noContainer: true } : {}),
     ...(containerName ? { containerName } : {}),
     ...(override.containerNameReset ? { containerNameReset: true } : {}),
-    ...(base.staticIps || override.staticIps
-      ? { staticIps: [...new Set([...(base.staticIps ?? []), ...(override.staticIps ?? [])])] }
-      : {}),
-    ...(base.binds || override.binds ? { binds: mergeBinds(base.binds, override.binds) } : {}),
+    ...(base.staticIps || override.staticIps ? { staticIps } : {}),
+    ...(base.binds || override.binds ? { binds: mounts.binds } : {}),
     ...(base.volumeKeys || override.volumeKeys
-      ? { volumeKeys: [...new Set([...(base.volumeKeys ?? []), ...(override.volumeKeys ?? [])])] }
+      ? { volumeKeys: [...new Set(Object.values(mounts.volumeTargets))], volumeTargets: mounts.volumeTargets }
       : {}),
     ...(base.dependsOn || override.dependsOn ? { dependsOn: { ...base.dependsOn, ...override.dependsOn } } : {}),
     ...(base.environment || override.environment
@@ -473,10 +502,26 @@ function mergeService(
   };
 }
 
-/** Bind mounts of both definitions; a later one for the same mount point replaces the earlier. */
-function mergeBinds(base: BindMount[] = [], override: BindMount[] = []): BindMount[] {
-  const targets = new Set(override.map((b) => b.target).filter(Boolean));
-  return [...base.filter((b) => !b.target || !targets.has(b.target)), ...override];
+/**
+ * Mounts of both definitions. A later mount at the same mount point
+ * replaces the earlier one whatever its kind, as compose merges them: a
+ * bind mount there takes a named volume's place, and the other way round.
+ */
+function mergeMounts(
+  base: ComposeService,
+  override: ComposeService,
+): { binds: BindMount[]; volumeTargets: Record<string, string> } {
+  const replaced = new Set<string>([
+    ...(override.binds ?? []).flatMap((b) => (b.target ? [b.target] : [])),
+    ...Object.keys(override.volumeTargets ?? {}),
+  ]);
+  return {
+    binds: [...(base.binds ?? []).filter((b) => !b.target || !replaced.has(b.target)), ...(override.binds ?? [])],
+    volumeTargets: {
+      ...Object.fromEntries(Object.entries(base.volumeTargets ?? {}).filter(([target]) => !replaced.has(target))),
+      ...override.volumeTargets,
+    },
+  };
 }
 
 /**
@@ -495,7 +540,7 @@ function foldServices(services: ComposeService[]): ComposeService[] {
   return [...byName.values()];
 }
 
-function parseRecursive(filePath: string, st: ParseState, projectDir?: string): ComposeService[] {
+function parseRecursive(filePath: string, st: ParseState, projectDir?: string, root = false): ComposeService[] {
   if (!fs.existsSync(filePath)) {
     console.warn(`wtc: included compose file not found, skipping: ${filePath}`);
     return [];
@@ -532,6 +577,8 @@ function parseRecursive(filePath: string, st: ParseState, projectDir?: string): 
   }
 
   const record = doc as Record<string, unknown>;
+  // The project's own name: a later file given to compose replaces an earlier one's.
+  if (root && typeof record.name === "string" && record.name) st.name = record.name;
   mergeResources(st.volumes, parseResources(record.volumes));
   mergeResources(st.networks, parseResources(record.networks));
   // A second `-f` file resolves its relative paths against the project directory, not its own.
@@ -564,11 +611,11 @@ export function parseComposeFiles(composePaths: string[]): ComposeFile {
     networks: new Map(),
     fileSources: [],
   };
-  let services = parseRecursive(abs, st);
+  let services = parseRecursive(abs, st, undefined, true);
   const rootFiles = [st.sourceFiles[0] ?? abs];
   for (const file of rest) {
     const before = st.sourceFiles.length;
-    services = foldServices([...services, ...parseRecursive(file, st, path.dirname(abs))]);
+    services = foldServices([...services, ...parseRecursive(file, st, path.dirname(abs), true)]);
     if (st.sourceFiles.length > before) rootFiles.push(st.sourceFiles[before]);
   }
   const sharedVolumes = sharedOnly(st.volumes);
@@ -589,6 +636,7 @@ export function parseComposeFiles(composePaths: string[]): ComposeFile {
     ...(rootFiles.length > 1 ? { rootFiles } : {}),
     ...(pinnedNetworks.length > 0 ? { pinnedNetworks } : {}),
     ...(projectVolumes.length > 0 ? { projectVolumes } : {}),
+    ...(st.name && !st.name.includes("$") ? { projectName: st.name } : {}),
     ...(fileSources.length > 0 ? { fileSources } : {}),
   };
 }

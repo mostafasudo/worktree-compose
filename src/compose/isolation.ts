@@ -162,8 +162,6 @@ export function hostPortsInEnvironment(composeFile: ComposeFile, mappings: PortM
         const mapping = published.get(Number(match[2]));
         if (!mapping) continue;
         const name = mapping.envVar ?? `${GENERATED_VAR_PREFIX}${suggestions.get(mapping)}`;
-        // A value that already follows the port's variable is per-stack.
-        if (mapping.envVar && value.includes(`\${${mapping.envVar}`)) continue;
         warnings.push(
           `Service "${svc.name}": ${key} names ${match[1]}:${match[2]}, the port "${mapping.serviceName}" publishes in the main checkout (in a worktree: \${${name}}).`,
         );

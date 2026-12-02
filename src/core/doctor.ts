@@ -111,9 +111,12 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
   // compose file
   let composeFile: ComposeFile | null = null;
   let roots: string[] = [];
+  /** Compose files compose would not find by itself, as the config names them (see the context). */
+  let customRoots: string[] = [];
   try {
     const resolved = resolveComposeRoots(repo.mainRoot, config?.composeFile);
     roots = resolved.files;
+    if (resolved.custom) customRoots = roots.map((f) => path.relative(repo.mainRoot, f));
     if (resolved.note) add({ status: "ok", title: resolved.note });
   } catch (err) {
     add({ status: "fail", title: "Could not locate the compose file", detail: message(err) });
@@ -208,6 +211,7 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
     mappings,
     mainRoot: repo.mainRoot,
     commonDir: repo.commonDir,
+    composeRoots: customRoots,
     envFiles: [
       findEnvSource(repo.mainRoot, { dir: "", label: "root", envFileName: config?.envFile ?? DEFAULT_ENV_FILE }),
       path.join(repo.mainRoot, DEFAULT_ENV_FILE),

@@ -47,8 +47,12 @@ export function resolveComposeRoots(repoRoot: string, configured?: string | stri
       if (!abs) {
         throw new Error(`Invalid "composeFile" entry "${entry}": it must be a path inside the repository.`);
       }
-      if (!fs.existsSync(abs)) {
+      const stat = fs.statSync(abs, { throwIfNoEntry: false });
+      if (!stat) {
         throw new Error(`"composeFile" entry "${entry}" does not exist (${abs}).`);
+      }
+      if (!stat.isFile()) {
+        throw new Error(`"composeFile" entry "${entry}" is not a file (${abs}): name the compose file itself.`);
       }
       return abs;
     });

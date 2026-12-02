@@ -24,7 +24,7 @@ wtc restart --wait        # after changing the compose file, a Dockerfile, env v
 wtc down                  # done: remove this stack and its volumes
 ```
 
-Inside a worktree, a command without a selector acts on **that worktree only**. Other selectors: the stable **index** (`2`), the **branch**, the **directory name**, a **path**, or `.`; `--all` means every worktree. From the main checkout, `start` / `stop` / `restart` without a selector act on every worktree, and `down` must be told which.
+Inside a worktree, `start`, `stop`, `restart`, `down`, `exec`, `logs` and `compose` without a selector act on **that worktree only**; `list` shows every worktree (`wtc list .` is this one). Other selectors: the stable **index** (`2`), the **branch**, the **directory name**, a **path**, or `.`; `--all` means every worktree. From the main checkout, `start` / `stop` / `restart` without a selector act on every worktree, and `down` must be told which.
 
 ## Rules that prevent mistakes
 
@@ -42,7 +42,7 @@ Inside a worktree, a command without a selector acts on **that worktree only**. 
 | `wtc stop [wt...] [--all]` | `compose stop`. Containers and **all volumes are kept**; `start` resumes. |
 | `wtc restart [wt...] [same flags as start]` | `compose stop`, then start with `--remove-orphans`; changed services are recreated, volumes kept. |
 | `wtc down [wt...] [--all] [--keep-volumes]` | `compose down -v` on the selected stacks (**deletes their volumes**). Worktree, index and ports stay. |
-| `wtc list [wt...]` / `wtc ls` `[--json]` | Read-only. Rows: `index, branch, path, project, status, health, running, total, url, ports, services, detached, orphan, unavailable`. `status`: `up`, `partial`, `exited`, `down`, `?`. `health`: `healthy`, `starting`, `unhealthy`, or null. `services[]`: `name, state, health, exitCode, ports[{host, container, url}]` (`url` is null for a non-HTTP port such as a database's); state `shared` = the main checkout's instance is used. |
+| `wtc list [wt...]` / `wtc ls` `[--json]` | Read-only. Rows: `index, branch, path, project, status, health, running, total, url, ports, services, detached, orphan, unavailable`. `status`: `up`, `partial`, `exited`, `down`, `?`. `health`: `healthy`, `starting`, `unhealthy` (a service failed, or one the stack should run has no container), or null. `services[]`: `name, state, health, exitCode, ports[{host, container, url}]` (`url` is null for a non-HTTP port such as a database's); state `shared` = the main checkout's instance is used. |
 | `wtc exec [-w <wt>] <service> <command...>` | Run a command in a running service container of the stack; its exit code is passed through. |
 | `wtc logs [-w <wt>] [services...] [--tail <n>] [--since <t>] [-f]` | The stack's logs. |
 | `wtc compose [-w <wt>] <args...>` | Any compose command on the stack, with its project, files and ports (`wtc compose run --rm web bin/setup`). |

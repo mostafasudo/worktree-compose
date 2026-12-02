@@ -37,7 +37,8 @@ export async function downWorktrees(
   reporter: Reporter,
   io: CoreIo,
 ): Promise<DownResult> {
-  const ctx = buildContext({}, { cwd: io.cwd, probeStacks: true });
+  // A stack is torn down by its project even when its compose file is gone.
+  const ctx = buildContext({}, { cwd: io.cwd, probeStacks: true, allowMissingCompose: true });
   reportContextWarnings(ctx, reporter, { isolation: false });
   const result: DownResult = { removed: [], failed: [], failures: 0 };
   if (ctx.worktrees.length === 0) {
@@ -49,7 +50,7 @@ export async function downWorktrees(
   if (!scope.implicit && !options.all && !(options.worktrees && options.worktrees.length > 0)) {
     throw new Error(
       `Name the worktrees whose stack to remove (index, branch, directory, path), or pass --all for every worktree. ` +
-        `Removing a stack deletes its volumes${options.keepVolumes ? "" : " (its data)"}.`,
+        (options.keepVolumes ? `Its volumes are kept.` : `Removing a stack deletes its volumes (its data).`),
     );
   }
   if (scope.implicit) reporter.info(implicitScopeNote(scope.implicit));
@@ -64,6 +65,12 @@ export async function downWorktrees(
     });
     if (outcome.ok) {
       reporter.success(`Removed the stack of worktree ${wt.index} (${wt.branch})`);
+      if (outcome.leftNetworks?.length) {
+        reporter.warn(
+          `${outcome.leftNetworks.join(", ")} ${outcome.leftNetworks.length === 1 ? "is" : "are"} still there: a container that is not this stack's is attached, and wtc did not connect it. ` +
+            `Disconnect it, then run 'wtc down' again.`,
+        );
+      }
       result.removed.push(entry);
     } else {
       reporter.warn(`Could not remove ${wt.project}: ${outcome.error}`);

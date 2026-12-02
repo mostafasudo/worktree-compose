@@ -130,6 +130,26 @@ describe("a worktree's stack, as an agent working in that worktree uses it (fake
     expect(read(path.join(wt, "config/local.env"))).toBe("FLAG=1\n");
   });
 
+  it("starts all the same when a file it would copy unasked cannot be written, and says which", async () => {
+    // What the engine leaves, as root, for a bind mount that was missing: a directory nobody else can enter.
+    const certs = path.join(wt, "certs");
+    fs.mkdirSync(certs);
+    fs.chmodSync(certs, 0o000);
+    const reporter = new CollectingReporter();
+    try {
+      // Root reads any directory: nothing to see there.
+      if (process.getuid?.() === 0) return;
+
+      const result = await startWorktrees({ worktrees: ["feat"], build: false }, reporter, io(root));
+
+      expect(result.started).toHaveLength(1);
+      expect(reporter.lines.join("\n")).toMatch(/Could not copy certs from the main checkout: .*EACCES/);
+      expect(read(path.join(wt, "config/local.env"))).toBe("FLAG=1\n");
+    } finally {
+      fs.chmodSync(certs, 0o755);
+    }
+  });
+
   it("runs the branch's own compose file: a service the branch added gets its ports, and the file stays", async () => {
     const own = COMPOSE + '  worker:\n    image: node\n    container_name: worker\n    ports:\n      - "9229:9229"\n';
     write(wt, "compose.yaml", own);
@@ -243,6 +263,54 @@ describe("a worktree's stack, as an agent working in that worktree uses it (fake
     );
   });
 
+  it("keeps a .local file the user wrote visible to git, so clean never takes the worktree for empty", async () => {
+    // The tracked .env.development's values go to its .local sibling: here one the user made.
+    write(wt, ".env.development.local", "MINE=1\n");
+
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+
+    const local = read(path.join(wt, ".env.development.local"));
+    expect(local).toContain("MINE=1\n");
+    expect(local).toContain("BASE_URL=https://localhost:28081\n");
+    expect(git(wt, "status", "--porcelain")).toBe("?? .env.development.local");
+    const exclude = path.join(root, ".git/info/exclude");
+    expect(fs.existsSync(exclude) ? read(exclude) : "").not.toContain(".env.development.local");
+  });
+
+  it("treats an env file it copied for a service's env_file as its own: ports rewritten, recorded, out of git status", async () => {
+    write(root, "compose.yaml", COMPOSE.replace("      - ./config/local.env", "      - .env.docker"));
+    commitAll(root, "env_file is an untracked env file");
+    write(root, ".env.docker", "API=http://localhost:3000\nFLAG=1\n");
+    const fresh = addWorktree(root, base, "flow-docker", "docker");
+
+    const result = await startWorktrees({ worktrees: ["docker"], build: false }, silentReporter, io(root));
+
+    const started = result.started[0];
+    expect(read(path.join(fresh, ".env.docker"))).toBe(`API=http://localhost:${started.ports.API_PORT}\nFLAG=1\n`);
+    expect(peekState(path.join(root, ".git"))!.worktrees.find((r) => r.project === started.project)!.envFiles).toContain(".env.docker");
+    expect(git(fresh, "status", "--porcelain")).toBe("");
+    // The main checkout's file is never touched.
+    expect(read(path.join(root, ".env.docker"))).toBe("API=http://localhost:3000\nFLAG=1\n");
+  });
+
+  it("gives a tracked env file's .local sibling its place in a service's env_file list, so a later file keeps the last word", async () => {
+    write(root, "compose.yaml", COMPOSE.replace("      - ./config/local.env", "      - .env.development\n      - ./config/local.env"));
+    commitAll(root, "two env files");
+    const fresh = addWorktree(root, base, "flow-order", "order");
+
+    const result = await startWorktrees({ worktrees: ["order"], build: false }, silentReporter, io(root));
+
+    const yaml = read(overridePath(path.join(root, ".git"), result.started[0].project));
+    expect(yaml).toContain(
+      [
+        "    env_file: !override",
+        `      - "${path.join(fresh, ".env.development")}"`,
+        `      - "${path.join(fresh, ".env.development.local")}"`,
+        `      - "${path.join(fresh, "config/local.env")}"`,
+      ].join("\n"),
+    );
+  });
+
   it("lets a service read the .local sibling of a tracked env_file", async () => {
     write(root, "compose.yaml", COMPOSE.replace("      - ./config/local.env", "      - .env.development"));
     commitAll(root, "env_file is the tracked env file");
@@ -343,6 +411,9 @@ describe("a worktree's stack, as an agent working in that worktree uses it (fake
 
     await downWorktrees({ worktrees: ["other"], keepVolumes: true }, silentReporter, io(root));
     expect(recordedCalls(base).at(-1)!.args).toBe("-p flow-wt-2-other down --remove-orphans");
+    // The reminder says what will happen to the data, with and without --keep-volumes.
+    await expect(downWorktrees({ keepVolumes: true }, silentReporter, io(root))).rejects.toThrow(/Its volumes are kept\./);
+    await expect(downWorktrees({}, silentReporter, io(root))).rejects.toThrow(/deletes its volumes \(its data\)/);
   });
 
   it("waits until every service is ready, and says which one is not, with its logs", async () => {
@@ -566,12 +637,13 @@ module.exports = (args) => {
     engine.setContainers([
       podmanContainer(project, "running", wt, { service: "api", ports: [23001] }),
       podmanContainer(project, "running", wt, { service: "db" }),
+      podmanContainer(project, "running", wt, { service: "web", ports: [28081] }),
       podmanContainer(project, "exited", wt, { service: "migrate", status: "Exited (0) 9 seconds ago" }),
     ]);
 
     const row = listWorktrees(io(root), { worktrees: ["feat"] }).rows[0];
 
-    expect(row).toMatchObject({ status: "up", health: "healthy", running: 2, total: 3 });
+    expect(row).toMatchObject({ status: "up", health: "healthy", running: 3, total: 4 });
     // `web` is a frontend by name: it wins. Without one, the app on the host would.
     expect(row.url).toBe("http://localhost:28081");
     const { pickUrl } = await import("../../src/core/list.js");
@@ -587,6 +659,23 @@ module.exports = (args) => {
     );
     expect(pickUrl([allocation("api", 23001, 7000), allocation("db", 25433, 5432)])).toBe("http://localhost:23001");
     expect(pickUrl([allocation("db", 25433, 5432)])).toBeNull();
+  });
+
+  it("does not call a stack up and healthy while a service it should run has no container", async () => {
+    await startWorktrees({ worktrees: ["feat"], build: false }, silentReporter, io(root));
+    engine.setContainers([
+      podmanContainer(project, "running", wt, { service: "web", ports: [28081] }),
+      podmanContainer(project, "running", wt, { service: "api", ports: [23001] }),
+    ]);
+
+    const row = listWorktrees(io(root), { worktrees: ["feat"] }).rows[0];
+
+    expect(row).toMatchObject({ status: "partial", health: "unhealthy", running: 2, total: 2 });
+    expect(row.services.find((s) => s.name === "db")).toMatchObject({ state: "down" });
+
+    // Started with a selection, the services left out are not missing.
+    await startWorktrees({ worktrees: ["feat"], build: false, services: ["web", "api"] }, silentReporter, io(root));
+    expect(listWorktrees(io(root), { worktrees: ["feat"] }).rows[0]).toMatchObject({ status: "up", health: "healthy" });
   });
 
   it("lists each service with its state, health and ports", async () => {

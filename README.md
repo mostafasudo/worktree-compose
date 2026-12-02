@@ -68,7 +68,7 @@ wtc clean             # tear down every stack (deletes their volumes), remove wo
 | `wtc skill --install` | Install the agent skill |
 | `wtc mcp` | Start the MCP server on stdio |
 
-Inside a worktree, a command acts on that worktree's stack. `start`, `stop`, `restart` and `down` also take worktrees by index, branch, directory name or path, and `--all`. From the main checkout, `start`, `stop` and `restart` without a selector act on every worktree.
+Inside a worktree, a command acts on that worktree's stack (`list` shows them all). `start`, `stop`, `restart` and `down` also take worktrees by index, branch, directory name or path, and `--all`. From the main checkout, `start`, `stop` and `restart` without a selector act on every worktree.
 
 ## How it works
 

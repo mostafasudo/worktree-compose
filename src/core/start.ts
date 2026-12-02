@@ -8,12 +8,14 @@ import { cachedPortProbe, isPortBusy } from "../ports/probe.js";
 import { inheritedComposeFileNames, overridePath, removeOverride } from "../compose/override.js";
 import { listContainers } from "../compose/status.js";
 import { syncWorktreeFiles } from "../sync/files.js";
+import { isLocalEnvFileName } from "../sync/env.js";
 import { excludeFromGit, injectEnvTargets, syncEnvFiles } from "../sync/envsync.js";
 import { implicitScopeNote, selectScope } from "../selectors.js";
 import {
   assignStackPorts,
   composeEnv,
   composeRun,
+  mainStackDirs,
   NO_WORKTREES_HINT,
   prepareStack,
   reportContextWarnings,
@@ -23,8 +25,16 @@ import {
   stackView,
   throwIfAborted,
   withContext,
+  worktreeProjects,
 } from "./compose.js";
-import { describeService, diagnoseStack, serviceClosure, serviceLogTails, waitForStack } from "./health.js";
+import {
+  describeService,
+  diagnoseStack,
+  expectedServices,
+  serviceClosure,
+  serviceLogTails,
+  waitForStack,
+} from "./health.js";
 import { linkSharedServices, sharedExtras } from "./shared.js";
 import { seedVolumes } from "./seed.js";
 import type { EnvCliOptions, WtcContext } from "../context.js";
@@ -98,50 +108,86 @@ function servicesFor(
   if (!chosen || chosen.length === 0) return null;
   const declared = new Set(view.composeFile.services.map((s) => s.name));
   const unknown = chosen.filter((s) => !declared.has(s));
-  if (unknown.length > 0) {
-    // A remembered or configured name the branch's compose file no longer has is dropped, not fatal.
-    if (!asked) {
-      const remaining = chosen.filter((s) => declared.has(s));
-      return remaining.length > 0 ? remaining : null;
-    }
+  if (asked && unknown.length > 0) {
     throw new Error(
       `Unknown service${unknown.length === 1 ? "" : "s"} ${unknown.map((s) => `"${s}"`).join(", ")}. ` +
         `Services: ${[...declared].sort().join(", ") || "(none)"}.`,
     );
   }
-  const shared = chosen.filter((s) => ctx.sharedServices.has(s));
+  // A remembered or configured name the branch's compose file no longer has is dropped, not fatal.
+  const known = chosen.filter((s) => declared.has(s));
+  if (known.length === 0) return null;
+  const shared = known.filter((s) => ctx.sharedServices.has(s));
   if (asked && shared.length > 0) {
     throw new Error(
       `${shared.map((s) => `"${s}"`).join(", ")} ${shared.length === 1 ? "is a shared service" : "are shared services"}: ` +
         `worktree stacks use the main checkout's instance, so start it there (docker compose up -d ${shared.join(" ")}).`,
     );
   }
-  return chosen.filter((s) => !ctx.sharedServices.has(s));
+  const own = known.filter((s) => !ctx.sharedServices.has(s));
+  if (own.length === 0) {
+    // `compose up` without a service name would start everything: an empty selection is not "all".
+    throw new Error(
+      `Every service selected for worktree ${wt.index} (${known.join(", ")}) is shared with the main checkout, so there is nothing for its stack to start. ` +
+        `Change "services" or "shared" in the config, or pass --service <name> / --all-services.`,
+    );
+  }
+  return own;
 }
 
-/** Env files a service reads on top of a tracked env file wtc could not write to (its `.local` sibling). */
+/**
+ * Fail on a service selection a target's compose file cannot satisfy,
+ * without touching anything: `restart` asks before it stops the stacks.
+ */
+export function preflightServices(options: StartOptions, io: CoreIo): void {
+  if (!options.services?.length || options.allServices) return;
+  const ctx = buildContext(options, { cwd: io.cwd, readOnly: true, requireMainFor: "start worktree stacks" });
+  if (ctx.worktrees.length === 0) return;
+  for (const wt of selectScope(ctx.worktrees, options.worktrees, ctx.cwd, options.all).targets) {
+    servicesFor(options, ctx, wt, stackView(ctx, wt.path));
+  }
+}
+
+/**
+ * Env files a service reads on top of a tracked env file wtc could not
+ * write to (its `.local` sibling). A sidecar belongs right after its
+ * file: where the service reads further env files after that one, its
+ * whole list is given in order (`envFileLists`), so a later file keeps the
+ * last word. Otherwise — and for a list wtc cannot reproduce exactly — the
+ * sidecars are added at the end (`envFiles`).
+ */
 function sidecarEnvFiles(
   ctx: WtcContext,
   wtPath: string,
   view: StackView,
   env: EnvSyncResult,
-): NonNullable<OverrideExtras["envFiles"]> {
-  const out: NonNullable<OverrideExtras["envFiles"]> = {};
-  if (env.sidecars.size === 0) return out;
+): Pick<OverrideExtras, "envFiles" | "envFileLists"> {
+  const envFiles: NonNullable<OverrideExtras["envFiles"]> = {};
+  const envFileLists: NonNullable<OverrideExtras["envFileLists"]> = {};
+  if (env.sidecars.size === 0) return { envFiles };
   // The view's paths are the main checkout's, unless the worktree's own compose file was read.
   const viewRoot = view.own ? wtPath : ctx.repoRoot;
   for (const svc of view.composeFile.services) {
     const baseDir = svc.baseDir ?? path.dirname(svc.sourcePath);
-    const extra: string[] = [];
-    for (const entry of svc.envFile ?? []) {
-      if (entry.includes("$")) continue;
-      const inWorktree = path.join(wtPath, path.relative(viewRoot, path.resolve(baseDir, entry)));
-      const sidecar = env.sidecars.get(inWorktree);
-      if (sidecar) extra.push(sidecar);
+    const entries = svc.envFile ?? [];
+    const inWorktree = (entry: string) =>
+      path.isAbsolute(entry) ? entry : path.join(wtPath, path.relative(viewRoot, path.resolve(baseDir, entry)));
+    const sidecarOf = (entry: string) => (entry.includes("$") ? undefined : env.sidecars.get(inWorktree(entry)));
+    const extra = entries.flatMap((entry) => sidecarOf(entry) ?? []);
+    if (extra.length === 0) continue;
+    const lastWithSidecar = entries.reduce((last, entry, i) => (sidecarOf(entry) ? i : last), -1);
+    const exact = svc.envFileSimple === true && entries.every((entry) => !entry.includes("$"));
+    if (lastWithSidecar < entries.length - 1 && exact) {
+      envFileLists[svc.name] = entries.flatMap((entry) => {
+        const sidecar = sidecarOf(entry);
+        // A sidecar that is itself a later entry of the list is read there.
+        return sidecar && !entries.some((e) => inWorktree(e) === sidecar) ? [inWorktree(entry), sidecar] : [inWorktree(entry)];
+      });
+    } else {
+      envFiles[svc.name] = extra;
     }
-    if (extra.length > 0) out[svc.name] = extra;
   }
-  return out;
+  return { envFiles, ...(Object.keys(envFileLists).length > 0 ? { envFileLists } : {}) };
 }
 
 /**
@@ -171,10 +217,16 @@ export async function startWorktrees(
   const build = options.build !== false;
   const started: StartedWorktree[] = [];
   const probe = cachedPortProbe(io.portProbe ?? isPortBusy);
-  const worktreeProjects = new Set(
-    [...ctx.worktrees, ...ctx.orphans, ...ctx.unavailable].map((w) => w.project),
-  );
-  const mainDirs = [...new Set([ctx.repoRoot, path.dirname(ctx.composeFile.composePath)])];
+  const stackProjects = worktreeProjects(ctx);
+  const mainDirs = mainStackDirs(ctx);
+  // Leaving a service out of a stack takes compose's !override tag, like remapping does.
+  // Without it the stack would run its own copy on the main checkout's ports: say so first.
+  if (ctx.sharedServices.size > 0 && !ctx.canRemap()) {
+    throw new Error(
+      `"shared" (${[...ctx.sharedServices].join(", ")}) cannot be applied: it takes a compose override wtc controls ` +
+        `(Docker Compose 2.24.4 or newer, and no COMPOSE_FILE of your own). Run 'wtc doctor' to see what is in the way, or remove "shared" from the config.`,
+    );
+  }
   const seed = options.seed === false ? false : options.seed === true ? true : (ctx.config.seedVolumes ?? false);
 
   for (const wt of targets) {
@@ -240,25 +292,31 @@ export async function startWorktrees(
       targets: envTargets,
       allocations: ports,
       rewritePorts: ctx.config.rewriteEnvPorts !== false,
-      managed: wt.envFiles,
+      // An env file a service reads through `env_file:` was copied by the file sync
+      // just now: it is wtc's copy as well, so its ports are rewritten and it is recorded.
+      managed: [
+        ...(wt.envFiles ?? []),
+        ...synced.copied
+          .map((f) => f.split(path.sep).join("/"))
+          .filter((f) => isLocalEnvFileName(path.posix.basename(f))),
+      ],
       moved: new Map(assigned.moved.map((m) => [m.from, m.to])),
     };
     const env = syncEnvFiles(envInput);
     for (const w of env.warnings) reporter.warn(w);
     for (const n of env.notes) reporter.info(n);
 
-    // Leaving a service out of a stack takes compose's !override tag, like remapping does.
-    const canShare = ctx.sharedServices.size === 0 || ctx.canRemap();
-    if (!canShare) {
-      reporter.warn(
-        `"shared" is ignored: ${engine.label} does not apply compose's !override tag (Docker Compose 2.24.4 or newer does), so this stack runs its own ${[...ctx.sharedServices].join(", ")}.`,
-      );
-    }
     const extra: OverrideExtras = {
-      ...(canShare ? sharedExtras(view.composeFile, ctx.sharedServices) : {}),
-      envFiles: sidecarEnvFiles(ctx, wt.path, view, env),
+      ...sharedExtras(view.composeFile, ctx.sharedServices),
+      ...sidecarEnvFiles(ctx, wt.path, view, env),
     };
     const stack = prepareStack(ctx, target, { write: true, blocked: assigned.blocked, extra });
+    if (extra.shared?.length && stack.composeFile === null) {
+      // No override could be written (see the warning): the stack would start its own copies.
+      throw new Error(
+        `"shared" (${extra.shared.join(", ")}) cannot be applied to worktree ${wt.index}: a path of its compose files contains the COMPOSE_FILE separator, so wtc cannot give compose an override for it.`,
+      );
+    }
     // A stale override goes, unless an inherited COMPOSE_FILE still lists it.
     const overrideFile = overridePath(ctx.repo.commonDir, wt.project);
     if (
@@ -284,14 +342,15 @@ export async function startWorktrees(
     // Remember exactly which env files wtc wrote (before compose runs: they
     // are written even if `up` fails), so clean treats only those as wtc's
     // own changes.
-    const written = [...new Set([...env.written, ...injected.written])];
     // Files of the user's in which wtc only keeps a block stay the user's: not recorded.
-    const blockOnly = [...new Set([...env.blockOnly, ...injected.blockOnly])];
+    const written = [...new Set([...env.written, ...injected.written])];
     recordEnvFiles(ctx.repo.commonDir, wt.path, written);
     wt.envFiles = [...new Set([...(wt.envFiles ?? []), ...written.map((f) => f.split(path.sep).join("/"))])];
     // An env file wtc wrote must not show up in `git status` (and from there, with
     // its secrets and this machine's paths, in a commit).
-    const excluded = excludeFromGit(ctx.repo.commonDir, wt.path, [...written, ...blockOnly]);
+    // Only files that are wtc's: one of the user's must stay visible to git, or
+    // `wtc clean` would take its worktree for clean and remove the file with it.
+    const excluded = excludeFromGit(ctx.repo.commonDir, wt.path, written);
     if (excluded.length > 0) {
       reporter.info(`Added ${excluded.join(", ")} to .git/info/exclude, so wtc's env files stay out of git status.`);
     }
@@ -310,7 +369,7 @@ export async function startWorktrees(
     if (extra.shared?.length) reporter.info(`Shared with the main checkout: ${extra.shared.join(", ")}`);
 
     // What this start brings up: with a selection, the rest of the stack is not its concern.
-    const scope = serviceClosure(view.composeFile.services, services);
+    const scope = serviceClosure(view.composeFile.services, services, ctx.sharedServices);
     const callEnv = composeEnv(wt.project, allocations, stack.composeFile, ctx.repo.commonDir, ctx.customComposeRoots);
     const call = { cwd: wt.path, env: callEnv, signal: io.signal };
     let containers: PsContainer[] = [];
@@ -333,7 +392,8 @@ export async function startWorktrees(
         volumes: seed,
         mounted,
         mainDirs,
-        worktreeProjects,
+        mainProjectName: ctx.composeFile.projectName,
+        worktreeProjects: stackProjects,
         containers,
         reporter,
         signal: io.signal,
@@ -351,7 +411,8 @@ export async function startWorktrees(
         composeFile: view.composeFile,
         shared: ctx.sharedServices,
         mainDirs,
-        worktreeProjects,
+        mainProjectName: ctx.composeFile.projectName,
+        worktreeProjects: stackProjects,
       });
       return linked.warnings;
     };
@@ -389,6 +450,8 @@ export async function startWorktrees(
         onProgress: (message) => reporter.info(message),
         list: () => listContainers(engine),
         only: scope,
+        // A selected service that has no container (removed meanwhile) is not "ready".
+        expected: services ? expectedServices(view.composeFile.services, services, ctx.sharedServices) : undefined,
       });
       if (!state.ready) {
         const troubled = [...state.failed, ...state.pending];

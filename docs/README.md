@@ -152,7 +152,7 @@ wtc mcp                       # MCP server for AI agents (stdio)
 
 `start`, `stop`, `restart`, `down` and `list` take any number of worktrees; `promote` takes exactly one. `exec`, `logs` and `compose` take one with `-w`.
 
-**With none given**, a command run inside a worktree acts on that worktree, and says so. `--all` means every worktree. From the main checkout, `start`, `stop` and `restart` act on every worktree; `down` asks which, because it deletes data; `exec`, `logs` and `compose` ask for `-w`.
+**With none given**, `start`, `stop`, `restart`, `down`, `exec`, `logs` and `compose` run inside a worktree act on that worktree (the first four say so). `--all` means every worktree. From the main checkout, `start`, `stop` and `restart` act on every worktree; `down` asks which, because it deletes data; `exec`, `logs` and `compose` ask for `-w`. `list` always shows every worktree: `wtc list .` is the current one.
 
 Each worktree can be given as:
 
@@ -268,10 +268,12 @@ The selection is remembered for the worktree: a later `wtc start` or `wtc restar
 A shared service runs once, in the main checkout's stack. A worktree stack leaves it out and reaches the main one under the same name: `wtc` creates the stack without starting it, connects the main checkout's container to the stack's networks with the service name (and its `container_name`) as aliases, and only then starts it, so `kafka:9092` resolves to the shared broker from a worktree container's first moment. `wtc down`, `prune`, `clean` and `wtc compose down` disconnect it again.
 
 - The service must be running in the main checkout (`docker compose up -d elasticsearch`). `wtc start` warns when it is not. After the main checkout recreates the container, run `wtc start` in the worktree again to reconnect it.
+- Only the main checkout's own stack is used. When two stacks started from the main checkout's directory both run the service, the one compose would run there by default is connected (its `COMPOSE_PROJECT_NAME`, the compose file's `name:`, or the directory's name); when neither is that one, `wtc` connects none and says so.
+- A service that is shared is never started in a worktree, also when it has a profile of its own that you enable.
 - A worktree service no longer waits for a shared one (`depends_on` with `service_healthy`): the shared service is expected to be up already.
 - Whatever lives in a shared service is shared: indices, topics, queues. A database usually stays per worktree for that reason.
 - A worktree publishes no host port for a shared service: from the host it is the main checkout's port.
-- Needs Docker Compose 2.24.4 or newer.
+- Needs Docker Compose 2.24.4 or newer. With an engine that cannot leave a service out of a stack, `wtc start` stops and says so, rather than start a second copy on the main checkout's ports.
 
 ### Seeded volumes
 
@@ -282,7 +284,8 @@ A shared service runs once, in the main checkout's stack. A worktree stack leave
 A new stack starts with empty volumes: a database to create, migrate and seed, caches to refill. With `seedVolumes` (or `wtc start --seed`, which copies all of them), the first start copies the main checkout stack's named volumes into the worktree stack's, so it comes up with the data and caches the main checkout already has. After that the two are independent.
 
 - A volume is copied only when the worktree stack does not have it yet, and only when a service this start brings up mounts it: never a [shared service](#shared-services)'s, nor one of a service left out with `--service`. `wtc down` removes the stack's volumes, so the next start seeds again.
-- The copy runs in a throwaway container, from an image a container using the volume already runs (or `busybox`, or `WTC_HELPER_IMAGE`). Containers writing to the source volume are paused for the copy and resumed right after, so what is copied is one moment's state.
+- The copy runs in a throwaway container, from an image a container using the volume already runs (or `busybox`, or `WTC_HELPER_IMAGE`). Containers writing to the source volume are paused for the copy and resumed right after, so what is copied is one moment's state. When a writer cannot be paused, nothing is copied and the stack starts with an empty volume; `wtc start` says so. A copy is given up after 30 minutes.
+- The source is the volume of the stack seen running from the main checkout; when nothing of it runs, the one named after its `COMPOSE_PROJECT_NAME`, the compose file's `name:`, or the directory. When two stacks of the main checkout both hold the volume, none is copied.
 - `true` copies every volume the compose file declares; a list copies those. Volumes with a fixed `name:` are shared anyway and are not copied.
 
 ## Monorepos & custom env files
@@ -431,7 +434,7 @@ networks:
 
 Git brings a worktree everything the branch tracks. Before every start, `wtc` brings what git cannot, from the main checkout:
 
-- **Untracked files the stack reads**: bind-mount sources (`./certs:/etc/certs`), `env_file` entries, and the files of top-level `secrets:` and `configs:`, when git does not track them. Copied where the worktree has none: never over an existing file, and never into a directory in which the worktree has untracked files of its own. A directory git tracks only in part (a `certs/` with a tracked `.gitkeep`) gets its untracked files.
+- **Untracked files the stack reads**: bind-mount sources (`./certs:/etc/certs`), `env_file` entries, and the files of top-level `secrets:` and `configs:`, when git does not track them. Copied where the worktree has none: never over an existing file, and never into a directory in which the worktree has untracked files of its own. A directory git tracks only in part (a `certs/` with a tracked `.gitkeep`) gets its untracked files. A path built from a variable (`${CERTS_DIR:-./certs}:/etc/certs`) is not followed: list it in [`sync`](#sync). A file that cannot be copied is reported, and the start goes on.
 - **What `.worktreeinclude` lists** (gitignore syntax, at the root of the main checkout): untracked files that match, copied the same way.
 - **Compose files and Dockerfiles that git does not track** in the worktree (a local, ignored compose file): copied on every start.
 - **The paths in [`sync`](#sync)**: copied on every start, replacing what is there. Entries must stay inside the repository; absolute or `../` entries are skipped with a warning.
@@ -540,7 +543,7 @@ wtc restart [worktrees...] [the flags of start]
 wtc down [worktrees...] [--all] [--keep-volumes]
 ```
 
-Removes the selected worktrees' stacks: containers, networks and volumes (`compose down -v`). **This deletes the stack's data**; `--keep-volumes` keeps the named volumes. The worktree, its index and its ports stay, so the next `wtc start` brings up a fresh stack in the same place. Inside a worktree it acts on that worktree; from the main checkout the worktrees must be named, or `--all` given. This is how one stack is removed without touching the others: `wtc clean` ends every worktree's.
+Removes the selected worktrees' stacks: containers, networks and volumes (`compose down -v`). **This deletes the stack's data**; `--keep-volumes` keeps the named volumes. The worktree, its index and its ports stay, so the next `wtc start` brings up a fresh stack in the same place. Inside a worktree it acts on that worktree; from the main checkout the worktrees must be named, or `--all` given. This is how one stack is removed without touching the others: `wtc clean` ends every worktree's. A network that a container of another project is attached to stays, and `wtc down` names it: `wtc` only disconnects the shared containers it connected itself.
 
 ### `wtc exec`, `wtc logs`, `wtc compose`
 
@@ -572,7 +575,7 @@ Every worktree (or the ones named) with its index, branch, status, URL, and port
 |-------|-|
 | `index`, `branch`, `path`, `project` | The worktree and its compose project |
 | `status`, `running`, `total` | As above |
-| `health` | `healthy` (every started service is ready), `starting`, `unhealthy` (one failed its healthcheck or exited with an error), or `null` when nothing runs |
+| `health` | `healthy` (every started service is ready), `starting`, `unhealthy` (one failed its healthcheck, exited with an error, or has no container although the stack should run it), or `null` when nothing runs |
 | `url` | The first service whose name contains `frontend`, `web`, `app`, or `ui`; else the first of the config's [`ports`](#ports) (the app you run on the host); else the last port that is not a database's or a broker's. `https` when the service evidently speaks TLS on that port (its healthcheck asks for `https://`, or the port is 443 / 8443) |
 | `ports` | Host ports by variable, or by `<service>:<default port>` for a hardcoded one |
 | `services` | Every service: `name`, `state` (`running`, `exited`, `created`…, `down` without a container, `shared`), `health`, `exitCode`, and `ports` (`host`, `container`, `url`; `url` is `null` for a port that is not HTTP, such as Postgres's or Redis's) |

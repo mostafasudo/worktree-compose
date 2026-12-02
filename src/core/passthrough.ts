@@ -3,7 +3,7 @@ import { buildContext } from "../context.js";
 import { composeArgs, composeBin } from "../compose/engine.js";
 import { CommandError, tailLines } from "../utils/exec.js";
 import { selectScope, selectWorktrees } from "../selectors.js";
-import { composeEnv, prepareStack } from "./compose.js";
+import { composeEnv, mainStackDirs, prepareStack } from "./compose.js";
 import type { ComposeCallEnv } from "./compose.js";
 import type { ComposeEngine } from "../compose/engine.js";
 import type { WorktreeSelector } from "../selectors.js";
@@ -23,6 +23,8 @@ export interface StackCall {
   engine: ComposeEngine;
   worktree: ResolvedWorktree;
   env: ComposeCallEnv;
+  /** Directories the main checkout's own stack may run from. */
+  mainDirs: string[];
 }
 
 /**
@@ -59,7 +61,34 @@ export function resolveStackCall(
     engine: ctx.getEngine(),
     worktree: wt,
     env: composeEnv(wt.project, stack.allocations, stack.composeFile, ctx.repo.commonDir, ctx.customComposeRoots),
+    mainDirs: mainStackDirs(ctx),
   };
+}
+
+/** Compose's own options that take a value (`wtc compose --ansi never down`). */
+const COMPOSE_VALUE_OPTIONS = new Set([
+  "--ansi",
+  "--env-file",
+  "-f",
+  "--file",
+  "--parallel",
+  "--profile",
+  "--progress",
+  "--project-directory",
+  "-p",
+  "--project-name",
+]);
+
+/** The compose command in `args` (`down`, `ps`…), past compose's own options, and whether it is a dry run. */
+export function composeSubcommand(args: string[]): { command: string | null; dryRun: boolean } {
+  let dryRun = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) return { command: arg, dryRun };
+    if (arg === "--dry-run" || arg === "--dry-run=true") dryRun = true;
+    if (COMPOSE_VALUE_OPTIONS.has(arg)) i++;
+  }
+  return { command: null, dryRun };
 }
 
 function processEnv(env: ComposeCallEnv): NodeJS.ProcessEnv {
@@ -103,6 +132,8 @@ export interface CapturedRun {
 }
 
 const CAPTURE_BYTES = 128 * 1024;
+/** How long a stopped command gets to exit before it is killed, and again before the call gives up on it. */
+const KILL_GRACE_MS = 5000;
 
 /**
  * Run `compose -p <project> <args…>` and capture the end of its output
@@ -113,9 +144,10 @@ const CAPTURE_BYTES = 128 * 1024;
 export function runCaptured(
   call: StackCall,
   args: string[],
-  opts: { signal?: AbortSignal; timeoutMs?: number; maxLines?: number } = {},
+  opts: { signal?: AbortSignal; timeoutMs?: number; maxLines?: number; killGraceMs?: number } = {},
 ): Promise<CapturedRun> {
   const maxLines = opts.maxLines ?? 200;
+  const grace = opts.killGraceMs ?? KILL_GRACE_MS;
   const file = composeBin(call.engine);
   const argv = composeArgs(call.engine, call.worktree.project, ...args);
   const command = [file, ...argv].join(" ");
@@ -145,10 +177,27 @@ export function runCaptured(
     child.stderr?.on("data", collect);
 
     let stopReason: string | null = null;
+    let settled = false;
+    let killTimer: NodeJS.Timeout | null = null;
     const stop = (reason: string) => {
       if (stopReason) return;
       stopReason = reason;
       child.kill("SIGTERM");
+      // A child that ignores the signal, or whose own child keeps the pipes open,
+      // would leave the caller waiting for good: kill it, then stop waiting.
+      killTimer = setTimeout(() => {
+        child.kill("SIGKILL");
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        killTimer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          done();
+          reject(new CommandError(command, null, tailLines(text, maxLines), reason));
+        }, grace);
+        killTimer.unref();
+      }, grace);
+      killTimer.unref();
     };
     const onAbort = () => stop("Command cancelled");
     opts.signal?.addEventListener("abort", onAbort, { once: true });
@@ -158,13 +207,18 @@ export function runCaptured(
         : null;
     const done = () => {
       if (timer) clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       opts.signal?.removeEventListener("abort", onAbort);
     };
     child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       done();
       reject(new CommandError(command, null, "", err.message));
     });
     child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
       done();
       const lines = text.trim().split("\n");
       if (lines.length > maxLines) truncated = true;

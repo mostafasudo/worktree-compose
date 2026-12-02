@@ -1,6 +1,8 @@
 import {
   describeService,
+  expectedServices,
   readiness,
+  serviceClosure,
   serviceVerdict,
   stackServices,
   waitForStack,
@@ -65,7 +67,7 @@ describe("readiness", () => {
     expect(verdict("dead")).toBe("failed");
   });
 
-  it("describes a scaled service by its least settled container, and ignores other projects and one-offs", () => {
+  it("describes a scaled service by the container furthest from ready, and ignores other projects and one-offs", () => {
     const services = stackServices(
       [
         container("web", "running", { health: "healthy", hostPorts: [28081] }),
@@ -75,10 +77,46 @@ describe("readiness", () => {
       ],
       "app",
     );
-    expect(services).toEqual([{ service: "web", state: "exited", health: "healthy", exitCode: 1, ports: [28081] }]);
+    expect(services).toEqual([{ service: "web", state: "exited", health: null, exitCode: 1, ports: [28081] }]);
     expect(describeService(services[0])).toBe("web: exited (1)");
     expect(describeService({ service: "api", state: "running", health: "starting", exitCode: null, ports: [] })).toBe("api: starting");
     expect(describeService({ service: "api", state: "created", health: null, exitCode: null, ports: [] })).toBe("api: created");
+  });
+
+  it("lets a failed replica speak for the service whatever the listing order, and a starting one before a finished one", () => {
+    const failed = container("migrate", "exited", { id: "m-2", exitCode: 1 });
+    const clean = container("migrate", "exited", { id: "m-1", exitCode: 0 });
+    for (const order of [[clean, failed], [failed, clean]]) {
+      expect(readiness(stackServices(order, "app")).failed.map(describeService)).toEqual(["migrate: exited (1)"]);
+    }
+    const starting = container("web", "running", { id: "w-2", health: "starting" });
+    const done = container("web", "exited", { id: "w-1", exitCode: 0 });
+    for (const order of [[done, starting], [starting, done]]) {
+      expect(readiness(stackServices(order, "app")).pending.map(describeService)).toEqual(["web: starting"]);
+    }
+  });
+
+  it("does not take an exit code the engine did not report for a clean exit", () => {
+    const unknown = { service: "migrate", state: "exited", health: null, exitCode: null, ports: [] };
+    expect(serviceVerdict(unknown)).toBe("pending");
+    expect(readiness([unknown]).ready).toBe(false);
+  });
+
+  it("knows what a start brings up: the selection and its dependencies, never past a shared service", () => {
+    const services = [
+      { name: "api", dependsOn: { search: {}, db: {} } },
+      { name: "search", dependsOn: { indexer: {} } },
+      { name: "indexer" },
+      { name: "db" },
+      { name: "debug", profiles: ["debug"] },
+      { name: "off", noContainer: true },
+    ];
+    expect([...serviceClosure(services, ["api"])!].sort()).toEqual(["api", "db", "indexer", "search"]);
+    // `search` is the main checkout's: this stack starts neither it nor what only it needs.
+    expect([...serviceClosure(services, ["api"], new Set(["search"]))!].sort()).toEqual(["api", "db"]);
+    expect(expectedServices(services, ["api"], new Set(["search"]))).toEqual(["api", "db"]);
+    // Without a selection: what compose starts by itself.
+    expect(expectedServices(services, null, new Set(["search"]))).toEqual(["api", "indexer", "db"]);
   });
 
   it("is ready with nothing to wait for, and not with a pending or failed service", () => {
@@ -111,6 +149,34 @@ describe("waitForStack", () => {
 
     expect(result).toMatchObject({ ready: true, timedOut: false });
     expect(progress).toEqual(["Waiting for db: created, web: starting", "Waiting for web: starting"]);
+  });
+
+  it("keeps waiting for a selected service that has no container yet, instead of calling the stack ready", async () => {
+    const steps: PsContainer[][] = [
+      [container("db", "running")],
+      [container("db", "running"), container("api", "running")],
+    ];
+    const progress: string[] = [];
+    let call = 0;
+
+    const result = await waitForStack(engine, "app", {
+      timeoutMs: 5_000,
+      pollMs: 1,
+      list: () => steps[Math.min(call++, steps.length - 1)],
+      onProgress: (m) => progress.push(m),
+      expected: ["api", "db"],
+    });
+
+    expect(result).toMatchObject({ ready: true, timedOut: false });
+    expect(progress).toEqual(["Waiting for api: missing"]);
+    // An engine that does not say which service a container belongs to: nothing could ever match.
+    const unlabelled = await waitForStack(engine, "app", {
+      timeoutMs: 50,
+      pollMs: 1,
+      list: () => [container("db", "running", { service: null })],
+      expected: ["api"],
+    });
+    expect(unlabelled.ready).toBe(true);
   });
 
   it("stops at the first failure instead of waiting for the timeout", async () => {

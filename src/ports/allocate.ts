@@ -43,7 +43,9 @@ export function allocatableMappings(
     const key = `${m.envVar}\0${m.defaultPort}`;
     if (m.envVar === null || declared.has(key)) continue;
     declared.add(key);
-    defaults.add(m.defaultPort);
+    // A port for a process on the host (`raw` is empty) is not a compose publish: a
+    // hardcoded compose port with the same default still needs a port of its own.
+    if (m.raw !== "") defaults.add(m.defaultPort);
     out.push(m);
   }
   for (const m of remapped) {
@@ -123,8 +125,18 @@ export const GENERATED_VAR_PREFIX = "WTC_";
 export function portVariables(mappings: PortMapping[]): Map<PortMapping, string> {
   const out = new Map<PortMapping, string>();
   const suggested = suggestEnvVars(mappings);
+  // A project may itself declare a variable called WTC_WEB_PORT: a generated name steps aside.
+  const taken = new Set(mappings.flatMap((m) => (m.envVar ? [m.envVar] : [])));
   for (const m of mappings) {
-    out.set(m, m.envVar ?? `${GENERATED_VAR_PREFIX}${suggested.get(m)}`);
+    if (m.envVar) {
+      out.set(m, m.envVar);
+      continue;
+    }
+    const base = `${GENERATED_VAR_PREFIX}${suggested.get(m)}`;
+    let name = base;
+    for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
+    taken.add(name);
+    out.set(m, name);
   }
   return out;
 }

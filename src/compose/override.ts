@@ -9,7 +9,7 @@ import { stateDir } from "../state/registry.js";
 import { COMPOSE_FILE_VAR } from "../sync/env.js";
 import { COMPOSE_FILENAMES } from "./detect.js";
 import { composeArgs, composeBin } from "./engine.js";
-import { isProjectScopedName, parseContainerRefs, portEntryString } from "./parse.js";
+import { isProjectScopedName, parseContainerRefs, parseStaticIps, portEntryString } from "./parse.js";
 import type { ComposeEngine } from "./engine.js";
 import type { ComposeFile, ComposeService } from "./types.js";
 import type { PortAllocation, PortMapping } from "../ports/types.js";
@@ -226,6 +226,10 @@ export function withoutUserOverride(
     };
   }
   const sets = (service: string, key: string) => defs.get(service)?.[key] !== undefined;
+  // A fixed address their override gives a service needs the network's subnet: it stays pinned.
+  const addressed = new Set<string>();
+  for (const def of defs.values()) for (const network of parseStaticIps(def.networks)) addressed.add(network);
+  const kept = (targets.networks ?? []).filter((network) => addressed.has(network));
   const joinedBy = new Map<string, string>();
   for (const [service, def] of defs) {
     for (const ref of parseContainerRefs(def)) if (!joinedBy.has(ref)) joinedBy.set(ref, service);
@@ -238,6 +242,11 @@ export function withoutUserOverride(
   );
   for (const service of skippedPorts) {
     warnings.push(`Service "${service}": ${name} also sets its ports, so wtc does not remap its hardcoded ports.`);
+  }
+  for (const network of kept) {
+    warnings.push(
+      `Network "${network}": ${name} gives a service a fixed address on it, so wtc keeps its subnet (two stacks cannot use the same one).`,
+    );
   }
   const containerNames = targets.containerNames.flatMap((c) => {
     if (sets(c.service, "container_name")) {
@@ -256,7 +265,13 @@ export function withoutUserOverride(
       : [c];
   });
   return {
-    targets: { ...targets, ports: targets.ports.filter((m) => !skippedPorts.has(m.serviceName)), containerNames },
+    targets: {
+      ...targets,
+      ports: targets.ports.filter((m) => !skippedPorts.has(m.serviceName)),
+      containerNames,
+      ...(targets.networks ? { networks: targets.networks.filter((network) => !kept.includes(network)) } : {}),
+      ...(targets.staticIps ? { staticIps: targets.staticIps.filter((ip) => !kept.includes(ip.network)) } : {}),
+    },
     warnings,
   };
 }
@@ -447,13 +462,16 @@ export interface OverrideExtras {
   dependsOn?: Record<string, Record<string, Record<string, unknown>>>;
   /** Env files (absolute) a service reads after its own, per service. */
   envFiles?: Record<string, string[]>;
+  /** A service's whole `env_file` list (absolute paths, in order), replacing its own. */
+  envFileLists?: Record<string, string[]>;
 }
 
 export function extrasAreEmpty(extra: OverrideExtras): boolean {
   return (
     (extra.shared ?? []).length === 0 &&
     Object.keys(extra.dependsOn ?? {}).length === 0 &&
-    Object.keys(extra.envFiles ?? {}).length === 0
+    Object.keys(extra.envFiles ?? {}).length === 0 &&
+    Object.keys(extra.envFileLists ?? {}).length === 0
   );
 }
 
@@ -472,7 +490,13 @@ export function renderOverride(
   allocations: PortAllocation[],
   extra: OverrideExtras = {},
 ): string {
-  const byDefault = new Map(allocations.map((a) => [a.defaultPort, a.port]));
+  // By default port, for the compose mappings only: a hardcoded port's own allocation,
+  // or the variable's that publishes the same port (tcp and udp), never a host process's.
+  const byDefault = new Map<number, number>();
+  for (const a of allocations) {
+    if (a.serviceName.startsWith("(")) continue;
+    if (a.envVar === null || !byDefault.has(a.defaultPort)) byDefault.set(a.defaultPort, a.port);
+  }
   const remapped = new Map<string, Map<string, number>>();
   for (const m of targets.ports) {
     const port = byDefault.get(m.defaultPort);
@@ -499,14 +523,24 @@ export function renderOverride(
     const shared = extra.shared?.includes(svc.name);
     const dependsOn = extra.dependsOn?.[svc.name];
     const envFiles = extra.envFiles?.[svc.name];
-    if (!ports && !name && !ips && !shared && !dependsOn && !envFiles) continue;
+    const envFileList = extra.envFileLists?.[svc.name];
+    if (!ports && !name && !ips && !shared && !dependsOn && !envFiles && !envFileList) continue;
     const entry: Record<string, unknown> = {};
-    if (shared) entry.profiles = [SHARED_PROFILE];
+    if (shared) {
+      // Replacing the list: a profile the service already has (and the user enables) must not start it.
+      entry.profiles = [SHARED_PROFILE];
+      overrides.push(["services", svc.name, "profiles"]);
+    }
     if (dependsOn) {
       entry.depends_on = dependsOn;
       overrides.push(["services", svc.name, "depends_on"]);
     }
-    if (envFiles) entry.env_file = envFiles;
+    if (envFileList) {
+      entry.env_file = envFileList;
+      overrides.push(["services", svc.name, "env_file"]);
+    } else if (envFiles) {
+      entry.env_file = envFiles;
+    }
     if (ports) {
       entry.ports = (svc.portEntries ?? svc.ports).map((e) => {
         const raw = portEntryString(e);

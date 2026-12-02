@@ -3,7 +3,7 @@ import path from "node:path";
 import { buildContext, HOST_PORTS_SERVICE } from "../context.js";
 import { allocatableMappings, portsByLabel } from "../ports/allocate.js";
 import { stackAllocations, stackRemap, stackView } from "./compose.js";
-import { readiness, serviceClosure, stackServices } from "./health.js";
+import { expectedServices, readiness, serviceClosure, stackServices } from "./health.js";
 import { stackStatus } from "../compose/status.js";
 import { selectWorktrees } from "../selectors.js";
 import type { StackStatus } from "../compose/status.js";
@@ -209,22 +209,42 @@ export function listWorktrees(io: CoreIo, options: ListOptions = {}): ListResult
     const declared = declaredServices(ctx, dir);
     const states = stackServices(containers, entry.project);
     // A stack started with a selection is judged by those services: the others are stopped on purpose.
-    const started = serviceClosure(declared, entry.services);
+    const started = serviceClosure(declared, entry.services, ctx.sharedServices);
     const ready = readiness(started ? states.filter((s) => started.has(s.service)) : states);
     const anyRunning = states.some((s) => s.state === "running");
+    // A service the stack should run but that has no container (removed, never
+    // created) is a missing part of it, whatever the containers that exist say.
+    // Only where that can be told: a worktree that is there (its compose file is
+    // the one read), on an engine that says which service a container belongs to.
+    const labelled = containers.some((c) => c.project === entry.project && !c.oneoff && !!c.service);
+    const missing =
+      extra.live && labelled
+        ? expectedServices(declared, entry.services, ctx.sharedServices).filter(
+            (name) => !states.some((s) => s.service === name),
+          )
+        : [];
     // A one-shot service that finished cleanly (a migration) is not a missing part
     // of the stack: with everything else running, the stack is up.
     const settled =
-      anyRunning && states.every((s) => s.state === "running" || (s.state === "exited" && s.exitCode === 0));
+      anyRunning &&
+      missing.length === 0 &&
+      states.every((s) => s.state === "running" || (s.state === "exited" && s.exitCode === 0));
+    const status = settled ? "up" : stackStatus(state);
     return {
       index: entry.index,
       branch: entry.branch,
       path: entry.path,
       project: entry.project,
-      status: settled ? "up" : stackStatus(state),
+      status: anyRunning && missing.length > 0 && status === "up" ? "partial" : status,
       running: state?.running ?? null,
       total: state?.total ?? null,
-      health: !anyRunning ? null : ready.failed.length > 0 ? "unhealthy" : ready.pending.length > 0 ? "starting" : "healthy",
+      health: !anyRunning
+        ? null
+        : ready.failed.length > 0 || missing.length > 0
+          ? "unhealthy"
+          : ready.pending.length > 0
+            ? "starting"
+            : "healthy",
       url: extra.live ? pickUrl(allocations, declared) : null,
       ports: portsByLabel(allocations),
       services: listedServices(declared, ctx.sharedServices, allocations, states),

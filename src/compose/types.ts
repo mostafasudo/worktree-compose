@@ -17,6 +17,8 @@ export interface ComposeService {
   containerRefs?: string[];
   /** Networks the service joins (absent: only the project's `default`). */
   networks?: string[];
+  /** `networks: !override` / `!reset`: the service's networks replace earlier files' instead of adding to them. */
+  networksReplace?: boolean;
   /** The service sets `network_mode` (host, none, another container…): no networks of its own. */
   networkMode?: boolean;
   /** `container_name: !reset` in a later file dropped any earlier name. */
@@ -28,6 +30,8 @@ export interface ComposeService {
     inline?: boolean;
   };
   envFile?: string[];
+  /** Every `env_file` entry is a plain path (none is a `{ path, required, format }` entry). */
+  envFileSimple?: boolean;
   /** Fixed `container_name` — breaks running the same stack twice. */
   containerName?: string;
   /** Networks on which the service asks for a fixed `ipv4_address` / `ipv6_address`. */
@@ -36,6 +40,10 @@ export interface ComposeService {
   binds?: BindMount[];
   /** Top-level volume keys the service mounts. */
   volumeKeys?: string[];
+  /** The same mounts by mount point (container path to volume key): a later file's mount there replaces it. */
+  volumeTargets?: Record<string, string>;
+  /** The service never has a container of its own (`scale: 0`, `deploy.replicas: 0`, a `provider:` service). */
+  noContainer?: boolean;
   /** `depends_on`, in its long form (service → condition and friends). */
   dependsOn?: Record<string, Record<string, unknown>>;
   /** `environment`, as written (values not interpolated). */
@@ -102,6 +110,8 @@ export interface ComposeFile {
   pinnedNetworks?: string[];
   /** Top-level volume keys that belong to the project (no fixed name, not external). */
   projectVolumes?: string[];
+  /** The top-level `name:` — the project's name where nothing else sets one (absent when it is built from variables). */
+  projectName?: string;
   /** Host files that top-level `secrets:` / `configs:` read (`file:`), absolute. */
   fileSources?: string[];
 }
