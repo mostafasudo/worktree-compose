@@ -16,11 +16,23 @@ Every worktree gets its own ports, database, cache, and containers.
 
 **[Website](https://www.worktree-compose.com)** · [Docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) · [Changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGELOG.md) · [Agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md)
 
+If `wtc` saves you a port clash, a ⭐ helps other people find it.
+
 <img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-explainer.gif" alt="worktree-compose demo: isolated Docker stacks per git worktree" width="820" />
 
 </div>
 
 Put several AI agents or developers on one repo, each in its own [git worktree](https://git-scm.com/docs/git-worktree), and they fight over one Docker Compose setup: the same ports, the same database, the same container names. `wtc` reads the compose file you already have and gives each worktree a stack of its own, so they all run side by side. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
+
+## How it compares
+
+| | wtc | `docker compose -p` | `claude --worktree` | Docktree |
+|---|---|---|---|---|
+| Separate files per branch | Yes, via git worktree | No | Yes | Yes, via git worktree |
+| Own host ports per worktree | Automatic and stable | You pick them | No, shared | Automatic, from a pool |
+| Own database and volumes | Yes | Yes | No, shared | Yes, or schemas on shared infra |
+| Config needed | None | Flags on every command | None | `docktree.yml` from `docktree init` |
+| MCP server for agents | Yes | No | n/a | Agent skills |
 
 ## Install
 
