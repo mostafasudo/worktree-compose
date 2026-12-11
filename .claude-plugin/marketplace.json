@@ -1,0 +1,12 @@
+{
+  "name": "worktree-compose",
+  "description": "worktree-compose (wtc): a Docker Compose stack per git worktree",
+  "owner": { "name": "Mostafa Ali" },
+  "plugins": [
+    {
+      "name": "worktree-compose",
+      "source": "./plugin",
+      "description": "Run an isolated Docker Compose stack per git worktree: MCP server and agent skill for wtc"
+    }
+  ]
+}
