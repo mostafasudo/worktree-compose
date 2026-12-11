@@ -1,0 +1,25 @@
+{
+  "name": "worktree-compose",
+  "displayName": "worktree-compose (wtc)",
+  "description": "Gives each git worktree its own Docker Compose stack, with its own ports, containers, volumes and env files. Adds the wtc MCP server and agent skill so Claude can start, inspect and clean up its own stack.",
+  "version": "2.0.1",
+  "author": {
+    "name": "Mostafa Ali",
+    "url": "https://github.com/mostafasudo"
+  },
+  "homepage": "https://www.worktree-compose.com",
+  "repository": "https://github.com/mostafasudo/worktree-compose",
+  "license": "MIT",
+  "keywords": [
+    "git-worktree",
+    "docker-compose",
+    "parallel-agents",
+    "mcp",
+    "dev-environment"
+  ],
+  "network": {
+    "hosts": [
+      "registry.npmjs.org"
+    ]
+  }
+}
