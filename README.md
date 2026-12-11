@@ -26,13 +26,13 @@ Put several AI agents or developers on one repo, each in its own [git worktree](
 
 ## How it compares
 
-| | wtc | `docker compose -p` | `claude --worktree` | Docktree |
-|---|---|---|---|---|
-| Separate files per branch | Yes, via git worktree | No | Yes | Yes, via git worktree |
-| Own host ports per worktree | Automatic and stable | You pick them | No, shared | Automatic, from a pool |
-| Own database and volumes | Yes | Yes | No, shared | Yes, or schemas on shared infra |
-| Config needed | None | Flags on every command | None | `docktree.yml` from `docktree init` |
-| MCP server for agents | Yes | No | n/a | Agent skills |
+| | wtc | `docker compose -p` | `claude --worktree` |
+|---|---|---|---|
+| Separate files per branch | Yes, via git worktree | No | Yes |
+| Own host ports per worktree | Automatic and stable | You pick them | No, shared |
+| Own database and volumes | Yes | Yes | No, shared |
+| Config needed | None | Flags on every command | None |
+| MCP server for agents | Yes | No | n/a |
 
 ## Install
 
