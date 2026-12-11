@@ -122,6 +122,13 @@ The same file sets a compose file in another place, extra files to sync, a custo
 claude mcp add --scope user wtc -- wtc mcp
 ```
 
+Or install the Claude Code plugin, which adds the MCP server and the agent skill in one step:
+
+```bash
+claude plugin marketplace add mostafasudo/worktree-compose
+claude plugin install worktree-compose@worktree-compose
+```
+
 [Setup for Codex, Cursor and other clients](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#setup). The server is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose` and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose).
 
 To teach an agent the workflow, install the [agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md) with `wtc skill --install`.
