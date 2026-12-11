@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wtc": {
+      "command": "npx",
+      "args": ["-y", "worktree-compose", "mcp"]
+    }
+  }
+}
