@@ -18,11 +18,17 @@ Every worktree gets its own ports, database, cache, and containers.
 
 If `wtc` saves you a port clash, a ⭐ helps other people find it.
 
-<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-explainer.gif" alt="worktree-compose demo: isolated Docker stacks per git worktree" width="820" />
+<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-demo.gif" alt="wtc start gives two git worktrees their own Docker Compose stacks on separate ports, next to the main checkout" width="820" />
 
 </div>
 
 Put several AI agents or developers on one repo, each in its own [git worktree](https://git-scm.com/docs/git-worktree), and they fight over one Docker Compose setup: the same ports, the same database, the same container names. `wtc` reads the compose file you already have and gives each worktree a stack of its own, so they all run side by side. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
+
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-explainer.gif" alt="worktree-compose explainer: four agents, four worktrees, four stacks" width="820" />
+
+</div>
 
 ## How it compares
 
