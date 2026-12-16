@@ -4,6 +4,13 @@ All notable changes to worktree-compose (`wtc`) are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Gemini CLI extension.** `gemini extensions install https://github.com/mostafasudo/worktree-compose` adds the MCP server and the agent skill in one step.
+- **One-step setup for VS Code and Codex.** The docs give a one-click VS Code install link, a `code --add-mcp` command and `codex mcp add wtc -- wtc mcp`.
+
 ## [2.0.1] - 2026-12-02
 
 ### Fixed

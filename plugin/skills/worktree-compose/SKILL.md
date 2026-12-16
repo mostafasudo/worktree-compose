@@ -83,7 +83,7 @@ Inside a worktree, `start`, `stop`, `restart`, `down`, `exec`, `logs` and `compo
 
 ## MCP tools
 
-Register it in Claude Code for every project with `claude mcp add --scope user wtc -- wtc mcp` (other clients: `"command": "wtc", "args": ["mcp"]`). The server acts on the repository of the directory it starts in; started inside a worktree, tools without a worktree act on that worktree.
+Register it in Claude Code for every project with `claude mcp add --scope user wtc -- wtc mcp` (Codex: `codex mcp add wtc -- wtc mcp`; other clients: `"command": "wtc", "args": ["mcp"]`). The server acts on the repository of the directory it starts in; started inside a worktree, tools without a worktree act on that worktree.
 
 | Tool | Parameters | Notes |
 |------|-----------|-------|

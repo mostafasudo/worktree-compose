@@ -1,0 +1,12 @@
+{
+  "name": "worktree-compose",
+  "version": "2.0.1",
+  "description": "A Docker Compose stack per git worktree: own ports, database and containers. Adds the wtc MCP server and agent skill.",
+  "mcpServers": {
+    "wtc": {
+      "command": "npx",
+      "args": ["-y", "worktree-compose", "mcp"],
+      "cwd": "${workspacePath}"
+    }
+  }
+}

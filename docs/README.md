@@ -785,7 +785,25 @@ claude mcp add --scope user wtc -- wtc mcp
 }
 ```
 
-**Codex** — `~/.codex/config.toml`:
+**Gemini CLI** — the extension adds the MCP server and the agent skill:
+
+```bash
+gemini extensions install https://github.com/mostafasudo/worktree-compose
+```
+
+**VS Code** — [install in VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522wtc%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522worktree-compose%2522%252C%2522mcp%2522%255D%257D), or:
+
+```bash
+code --add-mcp '{"name":"wtc","type":"stdio","command":"wtc","args":["mcp"]}'
+```
+
+**Codex**:
+
+```bash
+codex mcp add wtc -- wtc mcp
+```
+
+Or by hand in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.wtc]
