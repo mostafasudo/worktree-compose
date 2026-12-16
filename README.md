@@ -135,7 +135,15 @@ claude plugin marketplace add mostafasudo/worktree-compose
 claude plugin install worktree-compose@worktree-compose
 ```
 
-[Setup for Codex, Cursor and other clients](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#setup). The server is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose` and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose).
+In Gemini CLI, the extension adds both too:
+
+```bash
+gemini extensions install https://github.com/mostafasudo/worktree-compose
+```
+
+In VS Code, [install it in one click](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522wtc%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522worktree-compose%2522%252C%2522mcp%2522%255D%257D). In Codex, `codex mcp add wtc -- wtc mcp`.
+
+[Setup for Cursor and other clients](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#setup). The server is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose` and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose).
 
 To teach an agent the workflow, install the [agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md) with `wtc skill --install`.
 
