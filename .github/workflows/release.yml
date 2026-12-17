@@ -39,7 +39,9 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: pnpm
+          # No dependency cache in the job that can publish: a poisoned cache
+          # could run code next to the OIDC publish token (setup-node's advice).
+          package-manager-cache: false
 
       # Trusted publishing needs npm >= 11.5.1.
       - run: npm install -g npm@^11.5.1
@@ -100,7 +102,11 @@ jobs:
           echo "worktree-compose@$VERSION with mcpName $NAME is not on npm after 5 minutes" >&2
           exit 1
 
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The tag of an immutable release: it can never move, so it is as fixed
+      # as a commit SHA. Dependabot moves it only to a new major, or to fix an
+      # advisory against cosign-installer itself (see dependabot.yml), so the
+      # cosign it installs otherwise stays at this release's.
+      - uses: sigstore/cosign-installer@v4.1.4
 
       - name: Download and verify mcp-publisher
         run: |

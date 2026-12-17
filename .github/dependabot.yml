@@ -1,34 +1,42 @@
-# Version updates: at most one pull request a month per ecosystem, every
-# update grouped. An update the package.json ranges already allow only
-# refreshes the lockfile CI uses (npm users resolve the ranges themselves):
-# merge it when convenient. One outside them (a major, or a minor of a 0.x
-# package) also raises its range in package.json, which npm users get with
-# the next release: check it before merging.
-# Updates wait 7 days after a release, but a group can carry a younger release
-# along with older ones, so glance at the versions. Security updates come at
-# once, whatever the schedule.
+# npm: security updates only. When a dependency has a published
+# vulnerability, Dependabot opens one pull request with every fix, raising a
+# package.json range only when the fix lies outside it. Routine version
+# updates are off: npm users never get this repo's lockfile (their installs
+# take the newest versions the ranges allow), so those updates would only
+# churn the lockfile CI uses, and the majors they bring are choices to make by
+# hand (a new major can drop Node versions this package still supports).
+#
+# GitHub Actions: new majors only, checked once a quarter (January, April,
+# July, October), grouped, 7 days after their release. A new major is what
+# GitHub retiring an old Node runtime forces, and it warns months ahead.
+# Minor and patch releases are skipped. A security update still comes for an
+# advisory against an action itself (none for an action pinned to a commit
+# SHA, so pin version tags), but not for a tool an action installs:
+# cosign-installer's patch releases carry cosign's own fixes, and those are
+# skipped too. CI runs the actions in ci.yml, not those in release.yml: read
+# the release notes for those.
 version: 2
 updates:
   - package-ecosystem: npm # reads pnpm-lock.yaml
     directory: /
     schedule:
-      interval: monthly
+      interval: monthly # required by the format; unused with version updates off
+    open-pull-requests-limit: 0 # no version updates; security updates are unaffected
     versioning-strategy: increase-if-necessary
-    cooldown:
-      default-days: 7
     groups:
       security:
         applies-to: security-updates
-        patterns: ["*"]
-      dependencies:
         patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: monthly
+      interval: quarterly
     cooldown:
       default-days: 7
+    ignore: # version updates only: security updates still come for these
+      - dependency-name: "*"
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
     groups:
       actions:
         patterns: ["*"]
