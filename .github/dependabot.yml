@@ -1,0 +1,34 @@
+# Version updates: at most one pull request a month per ecosystem, every
+# update grouped. An update the package.json ranges already allow only
+# refreshes the lockfile CI uses (npm users resolve the ranges themselves):
+# merge it when convenient. One outside them (a major, or a minor of a 0.x
+# package) also raises its range in package.json, which npm users get with
+# the next release: check it before merging.
+# Updates wait 7 days after a release, but a group can carry a younger release
+# along with older ones, so glance at the versions. Security updates come at
+# once, whatever the schedule.
+version: 2
+updates:
+  - package-ecosystem: npm # reads pnpm-lock.yaml
+    directory: /
+    schedule:
+      interval: monthly
+    versioning-strategy: increase-if-necessary
+    cooldown:
+      default-days: 7
+    groups:
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+      dependencies:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

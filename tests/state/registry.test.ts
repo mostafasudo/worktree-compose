@@ -417,10 +417,11 @@ describe("worktree registry", () => {
     fs.writeFileSync(lock, "other");
 
     // Another process releases the lock after ~300 ms.
-    const child = spawn(process.execPath, [
-      "-e",
-      `setTimeout(() => require("fs").rmSync(${JSON.stringify(lock)}), 300)`,
-    ]);
+    const child = spawn(
+      process.execPath,
+      ["-e", 'setTimeout(() => require("fs").rmSync(process.env.WTC_TEST_LOCK), 300)'],
+      { env: { ...process.env, WTC_TEST_LOCK: lock } },
+    );
     const exited = new Promise((resolve) => child.on("exit", resolve));
     // Give the child time to boot before blocking this thread.
     await new Promise((resolve) => setTimeout(resolve, 50));

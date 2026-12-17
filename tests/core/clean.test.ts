@@ -586,8 +586,9 @@ module.exports = (args) => {
     fs.rmSync(gone, { recursive: true, force: true });
     engine.failCompose(true);
     const cwdLog = path.join(base, "cwd.log");
+    // The hook lives in the engine's directory, `base`, next to cwd.log.
     engine.setComposeHook(
-      `module.exports = () => require("fs").appendFileSync(${JSON.stringify(cwdLog)}, process.cwd() + "\\n");`,
+      `module.exports = () => require("fs").appendFileSync(require("path").join(__dirname, "cwd.log"), process.cwd() + "\\n");`,
     );
 
     const plugin = await prune({}, silentReporter, { live: false, cwd: root });
