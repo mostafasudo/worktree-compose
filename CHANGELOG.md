@@ -6,8 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-17
+
 ### Added
 
+- **Claude Code plugin.** `claude plugin marketplace add mostafasudo/worktree-compose` and `claude plugin install worktree-compose@worktree-compose` add the MCP server and the agent skill in one step.
 - **Gemini CLI extension.** `gemini extensions install https://github.com/mostafasudo/worktree-compose` adds the MCP server and the agent skill in one step.
 - **One-step setup for VS Code and Codex.** The docs give a one-click VS Code install link, a `code --add-mcp` command and `codex mcp add wtc -- wtc mcp`.
 
@@ -233,6 +236,8 @@ Thanks to [@DarellYuhu](https://github.com/DarellYuhu) for monorepo env targetin
 
 - Initial release: `wtc start`, `stop`, `restart`, `list`, `promote`, `clean`, and `mcp`; per-worktree port allocation from `${VAR:-default}` host ports; env file injection; infra file sync; `.wtcrc.json` config.
 
+[Unreleased]: https://github.com/mostafasudo/worktree-compose/compare/v2.1.0...HEAD
+[2.1.0]: https://github.com/mostafasudo/worktree-compose/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/mostafasudo/worktree-compose/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.2...v2.0.0
 [1.1.2]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.1...v1.1.2
