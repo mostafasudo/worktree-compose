@@ -1,26 +1,27 @@
-# Version updates: one grouped pull request a week per ecosystem, so the
-# lockfile never drifts far behind. A release waits 7 days before it is
-# proposed (security updates do not wait).
+# Version updates: at most one pull request a month per ecosystem, every
+# update grouped (majors too). They only refresh the lockfile CI uses:
+# users resolve the package.json ranges themselves, so merge them when
+# convenient. A release waits 7 days before it is proposed. Security
+# updates do not wait for the schedule or the cooldown.
 version: 2
 updates:
   - package-ecosystem: npm # reads pnpm-lock.yaml
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
     groups:
       security:
         applies-to: security-updates
         patterns: ["*"]
-      minor-and-patch:
-        update-types: [minor, patch]
+      dependencies:
         patterns: ["*"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: weekly
+      interval: monthly
     cooldown:
       default-days: 7
     groups:
