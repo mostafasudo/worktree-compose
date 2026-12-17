@@ -191,6 +191,8 @@ export interface DockerEndpoint {
 }
 
 const firstLine = (text: string | null | undefined): string => text?.trim().split("\n")[0]?.trim() ?? "";
+/** The CLI prints warnings (a config.json it cannot parse) before its fatal error. */
+const lastLine = (text: string): string => text.trim().split("\n").at(-1)?.trim() ?? "";
 
 /**
  * The context and daemon address the engine's docker CLI uses, as
@@ -202,7 +204,7 @@ const firstLine = (text: string | null | undefined): string => text?.trim().spli
 export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): DockerEndpoint | null {
   if (engine.cli !== "docker") return null;
   const opts = { timeoutMs: ENGINE_PROBE_TIMEOUT_MS };
-  let problem = "";
+  let stderr = "";
   try {
     const [file, args] = cliCall(engine, "context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}");
     const inspected = firstLine(run(file, args, opts));
@@ -211,7 +213,7 @@ export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): 
     const host = bar < 0 ? "" : inspected.slice(bar + 1);
     if (context) return { context, host: host && host !== "<no value>" ? host : null, missing: false };
   } catch (err) {
-    if (err instanceof CommandError) problem = firstLine(err.stderr);
+    if (err instanceof CommandError) stderr = err.stderr;
   }
   // `inspect` fails both for a context that does not exist and for an endpoint
   // the CLI cannot set up (a malformed DOCKER_HOST, missing TLS files);
@@ -219,7 +221,8 @@ export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): 
   const [file, args] = cliCall(engine, "context", "show");
   const context = firstLine(runSafe(file, args, opts));
   if (!context) return null;
-  if (context !== "default" && /context not found/i.test(problem)) return { context, host: null, missing: true };
+  if (context !== "default" && /context not found/i.test(stderr)) return { context, host: null, missing: true };
+  const problem = lastLine(stderr);
   return { context, host: null, missing: false, ...(problem ? { problem } : {}) };
 }
 
@@ -228,6 +231,8 @@ const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe
 
 /** The engine a docker context or daemon socket belongs to, and how to start it. */
 function knownEngine(context: string, host: string): string | null {
+  // Windows pipes may be written with backslashes: npipe://\\.\pipe\docker_engine.
+  host = host.replace(/\\/g, "/");
   if (
     context === "desktop-linux" ||
     context === "desktop-windows" ||
@@ -274,7 +279,7 @@ export function daemonHint(cli: ComposeEngine["cli"], endpoint: DockerEndpoint |
   const known = knownEngine(context, host);
   if (known) return `${known}${other}`;
   if (context !== "default") return `Start the engine behind docker context '${context}'${other}`;
-  if (host && !PLATFORM_HOSTS.has(host.toLowerCase())) return `Start the engine at ${host}${other}`;
+  if (host && !PLATFORM_HOSTS.has(host.replace(/\\/g, "/").toLowerCase())) return `Start the engine at ${host}${other}`;
   return `Start Docker Desktop (or the docker service)${other}`;
 }
 

@@ -236,7 +236,10 @@ const hosts = {
   "desktop-linux": "unix:///Users/me/.docker/run/docker.sock",
   kiri: "unix:///Users/me/.kiri/run/docker.sock",
   "colima-work": "unix:///Users/me/.colima/work/docker.sock",
+  k8sonly: "<no value>",
 };
+// A config.json the CLI cannot parse: it warns before anything else.
+if (process.env.FAKE_DOCKER_CONFIG_WARNING) console.error("WARNING: Error parsing config file (/x/config.json): unexpected EOF");
 let context = process.env.DOCKER_CONTEXT || "desktop-linux";
 let host = null;
 if (process.env.DOCKER_HOST) { context = "default"; host = process.env.DOCKER_HOST; }
@@ -257,7 +260,11 @@ process.exit(1);
       { mode: 0o755 },
     );
     process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
-    const saved = { DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_HOST: process.env.DOCKER_HOST };
+    const saved = {
+      DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+      DOCKER_HOST: process.env.DOCKER_HOST,
+      FAKE_DOCKER_CONFIG_WARNING: process.env.FAKE_DOCKER_CONFIG_WARNING,
+    };
     const daemonCheck = async () => {
       const result = await doctor({ live: false, cwd: root });
       expect(result.ok).toBe(false);
@@ -298,6 +305,25 @@ process.exit(1);
       expect(await daemonCheck()).toMatchObject({
         detail: "Docker context: typo (does not exist)",
         hint: expect.stringMatching(/^Docker context 'typo' does not exist/),
+      });
+
+      // The warning comes before the error: it is neither the problem nor hides "not found".
+      process.env.FAKE_DOCKER_CONFIG_WARNING = "1";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: typo (does not exist)",
+        hint: expect.stringMatching(/^Docker context 'typo' does not exist/),
+      });
+      delete process.env.DOCKER_CONTEXT;
+      process.env.DOCKER_HOST = "http://localhost:2375";
+      expect((await daemonCheck())?.detail).toBe("Docker context: default (invalid bind address format: http://localhost:2375)");
+      delete process.env.DOCKER_HOST;
+      delete process.env.FAKE_DOCKER_CONFIG_WARNING;
+
+      // A context without a docker endpoint (a Kubernetes-only one) has no address to show.
+      process.env.DOCKER_CONTEXT = "k8sonly";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: k8sonly",
+        hint: expect.stringMatching(/^Start the engine behind docker context 'k8sonly'/),
       });
 
       delete process.env.DOCKER_CONTEXT;

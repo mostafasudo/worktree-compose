@@ -167,6 +167,10 @@ describe("daemonHint", () => {
     expect(hint(at("default", "unix:///Users/me/.orbstack/run/docker.sock"))).toBe("Start OrbStack (open it, or run 'orb start')");
     expect(hint(at("default", "unix:///Users/me/.docker/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "npipe:////./pipe/dockerDesktopLinuxEngine"))).toBe("Start Docker Desktop (or the docker service)");
+    // Windows pipes written with backslashes, and in other cases.
+    expect(hint(at("default", "npipe://\\\\.\\pipe\\docker_engine"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "npipe://\\\\.\\pipe\\dockerDesktopLinuxEngine"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "npipe:////./pipe/DockerDesktopWindowsEngine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "unix:///home/me/.config/colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
     expect(hint(at("default", "unix:///run/user/1000/docker.sock"))).toBe("Start the engine at unix:///run/user/1000/docker.sock");
     expect(hint(at("default", "unix:///run/user/1000/podman/podman.sock"))).toMatch(/^Start Podman/);
