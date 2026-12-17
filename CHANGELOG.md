@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `wtc doctor` judges each worktree's stack the way `wtc list` does: a one-shot service that finished with exit code 0 (a migration) no longer makes it `partial`, and a stack started with `--service` is judged by the services it started.
-- When the daemon does not answer, `wtc doctor` names the docker context and what to start (Kiri, OrbStack or Colima by name, any other context by its name) instead of always Docker Desktop.
+- When the daemon does not answer, `wtc doctor` names the docker context and its address, and what to start, instead of always Docker Desktop. Docker Desktop, Kiri, OrbStack, Colima, Rancher Desktop and Podman are told by their context or socket, so a `DOCKER_HOST` or `-H` pointing at one is named too. Any other engine is named by its context or address, and a context that does not exist is reported as such.
 
 ## [2.0.1] - 2026-12-02
 

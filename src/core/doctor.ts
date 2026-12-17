@@ -4,7 +4,7 @@ import { neededUntrackedFiles } from "../sync/files.js";
 import { loadConfigWithSource } from "../config.js";
 import { resolveComposeRoots } from "../compose/detect.js";
 import { parseComposeFiles } from "../compose/parse.js";
-import { daemonCheckArgs, daemonStartHint, dockerContextName, resolveEngine } from "../compose/engine.js";
+import { daemonCheckArgs, daemonHint, dockerEndpoint, resolveEngine } from "../compose/engine.js";
 import { createStackProbe } from "../compose/status.js";
 import {
   composeIsolationWarnings,
@@ -189,13 +189,16 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
     if (daemonUp) {
       add({ status: "ok", title: `${engine.cli} daemon reachable` });
     } else {
-      // Only asked when it matters: which engine to start depends on the context.
-      const context = dockerContextName(engine);
+      // Only asked when it matters: which engine to start depends on the context and its socket.
+      const endpoint = dockerEndpoint(engine);
       add({
         status: "fail",
         title: `${engine.cli} daemon not reachable`,
-        detail: context ? `Docker context: ${context}` : undefined,
-        hint: `${daemonStartHint(engine.cli, context)}, or set WTC_COMPOSE_COMMAND to use another engine (e.g. "podman compose").`,
+        detail: endpoint
+          ? `Docker context: ${endpoint.context}` +
+            (endpoint.missing ? " (does not exist)" : endpoint.host ? ` (${endpoint.host})` : "")
+          : undefined,
+        hint: daemonHint(engine.cli, endpoint),
       });
     }
   }

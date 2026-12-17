@@ -223,33 +223,50 @@ describe("list and doctor (fake engine)", () => {
   });
 
   it("doctor names the docker context whose engine is down, and what to start", async () => {
-    // A docker CLI whose daemon is down: only `compose version` and `context show` answer.
+    // A docker CLI whose daemon is down: only `compose version` and the client-side
+    // `context show` / `context inspect` answer, resolving the context as docker does.
     const bin = path.join(base, "docker-bin");
     fs.mkdirSync(bin, { recursive: true });
     fs.writeFileSync(
       path.join(bin, "docker"),
       `#!${process.execPath}
 const args = process.argv.slice(2);
+const hosts = {
+  default: "unix:///var/run/docker.sock",
+  "desktop-linux": "unix:///Users/me/.docker/run/docker.sock",
+  kiri: "unix:///Users/me/.kiri/run/docker.sock",
+  "colima-work": "unix:///Users/me/.colima/work/docker.sock",
+};
 let context = process.env.DOCKER_CONTEXT || "desktop-linux";
+let host = null;
+if (process.env.DOCKER_HOST) { context = "default"; host = process.env.DOCKER_HOST; }
+if (args[0] === "-H") { context = "default"; host = args.splice(0, 2)[1]; }
 if (args[0] === "--context") context = args.splice(0, 2)[1];
 if (args[0] === "compose" && args[1] === "version") { console.log("Docker Compose version v2.34.0"); process.exit(0); }
 if (args[0] === "context" && args[1] === "show") { console.log(context); process.exit(0); }
+if (args[0] === "context" && args[1] === "inspect") {
+  const endpoint = host ?? hosts[context];
+  if (!endpoint) { console.error("context " + JSON.stringify(context) + ": context not found"); process.exit(1); }
+  console.log(context + "|" + endpoint);
+  process.exit(0);
+}
 console.error("Cannot connect to the Docker daemon");
 process.exit(1);
 `,
       { mode: 0o755 },
     );
     process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
-    const savedContext = process.env.DOCKER_CONTEXT;
+    const saved = { DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_HOST: process.env.DOCKER_HOST };
     const daemonCheck = async () => {
       const result = await doctor({ live: false, cwd: root });
       expect(result.ok).toBe(false);
       return result.checks.find((c) => c.title === "docker daemon not reachable");
     };
     try {
+      delete process.env.DOCKER_HOST;
       process.env.WTC_COMPOSE_COMMAND = "docker --context kiri compose";
       expect(await daemonCheck()).toMatchObject({
-        detail: "Docker context: kiri",
+        detail: "Docker context: kiri (unix:///Users/me/.kiri/run/docker.sock)",
         hint: expect.stringMatching(/^Start Kiri \(open it, or run 'kiri start'\), or set WTC_COMPOSE_COMMAND/),
       });
 
@@ -257,14 +274,33 @@ process.exit(1);
       process.env.DOCKER_CONTEXT = "colima-work";
       expect((await daemonCheck())?.hint).toMatch(/^Start Colima \('colima start work'\)/);
 
+      // DOCKER_HOST and -H bypass the contexts: the socket says which engine it is.
+      process.env.DOCKER_HOST = "unix:///Users/me/.colima/default/docker.sock";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: default (unix:///Users/me/.colima/default/docker.sock)",
+        hint: expect.stringMatching(/^Start Colima \('colima start'\)/),
+      });
+      delete process.env.DOCKER_HOST;
+      process.env.WTC_COMPOSE_COMMAND = "docker -H tcp://10.1.2.3:2375 compose";
+      expect((await daemonCheck())?.hint).toMatch(/^Start the engine at tcp:\/\/10\.1\.2\.3:2375, or set/);
+
+      process.env.WTC_COMPOSE_COMMAND = "docker compose";
+      process.env.DOCKER_CONTEXT = "typo";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: typo (does not exist)",
+        hint: expect.stringMatching(/^Docker context 'typo' does not exist/),
+      });
+
       delete process.env.DOCKER_CONTEXT;
       expect(await daemonCheck()).toMatchObject({
-        detail: "Docker context: desktop-linux",
+        detail: "Docker context: desktop-linux (unix:///Users/me/.docker/run/docker.sock)",
         hint: expect.stringMatching(/^Start Docker Desktop \(or the docker service\)/),
       });
     } finally {
-      if (savedContext === undefined) delete process.env.DOCKER_CONTEXT;
-      else process.env.DOCKER_CONTEXT = savedContext;
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 

@@ -1,7 +1,7 @@
 import {
   composeArgs,
   daemonCheckArgs,
-  daemonStartHint,
+  daemonHint,
   engineFromArgv,
   NO_ENGINE_MESSAGE,
   resolveEngine,
@@ -140,16 +140,37 @@ describe("composeArgs", () => {
   });
 });
 
-describe("daemonStartHint", () => {
-  it("names what to start: Podman's machine, Docker Desktop, or the engine behind the context", () => {
-    expect(daemonStartHint("podman", null)).toBe("Start it with 'podman machine start'");
-    for (const context of [null, "default", "desktop-linux"]) {
-      expect(daemonStartHint("docker", context)).toBe("Start Docker Desktop (or the docker service)");
-    }
-    expect(daemonStartHint("docker", "kiri")).toBe("Start Kiri (open it, or run 'kiri start')");
-    expect(daemonStartHint("docker", "orbstack")).toBe("Start OrbStack (open it, or run 'orb start')");
-    expect(daemonStartHint("docker", "colima")).toBe("Start Colima ('colima start')");
-    expect(daemonStartHint("docker", "colima-work")).toBe("Start Colima ('colima start work')");
-    expect(daemonStartHint("docker", "rancher-desktop")).toBe("Start the engine behind docker context 'rancher-desktop'");
+describe("daemonHint", () => {
+  const other = ', or set WTC_COMPOSE_COMMAND to use another engine (e.g. "podman compose").';
+  const at = (context: string, host: string | null = null) => ({ context, host, missing: false });
+  const hint = (endpoint: Parameters<typeof daemonHint>[1]) => daemonHint("docker", endpoint).replace(other, "");
+
+  it("names what to start by the docker context", () => {
+    expect(daemonHint("podman", null)).toBe(`Start it with 'podman machine start'${other}`);
+    expect(hint(null)).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "unix:///var/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("desktop-linux"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("kiri"))).toBe("Start Kiri (open it, or run 'kiri start')");
+    expect(hint(at("orbstack"))).toBe("Start OrbStack (open it, or run 'orb start')");
+    expect(hint(at("colima", "unix:///Users/me/.colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("colima-work"))).toBe("Start Colima ('colima start work')");
+    expect(hint(at("rancher-desktop"))).toBe("Start Rancher Desktop");
+    expect(hint(at("work-vm", "ssh://me@vm"))).toBe("Start the engine behind docker context 'work-vm'");
+  });
+
+  it("names it by the socket when DOCKER_HOST or -H bypass the contexts", () => {
+    // `docker context show` says `default` whatever DOCKER_HOST or -H point at.
+    expect(hint(at("default", "unix:///Users/me/.colima/work/docker.sock"))).toBe("Start Colima ('colima start work')");
+    expect(hint(at("default", "unix:///Users/me/.kiri/run/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
+    expect(hint(at("default", "unix:///Users/me/.orbstack/run/docker.sock"))).toBe("Start OrbStack (open it, or run 'orb start')");
+    expect(hint(at("default", "unix:///Users/me/.docker/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "unix:///run/user/1000/podman/podman.sock"))).toMatch(/^Start Podman/);
+    expect(hint(at("default", "tcp://10.1.2.3:2375"))).toBe("Start the engine at tcp://10.1.2.3:2375");
+  });
+
+  it("says when the named context does not exist", () => {
+    expect(daemonHint("docker", { context: "typo", host: null, missing: true })).toBe(
+      "Docker context 'typo' does not exist: name one 'docker context ls' lists (in DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND).",
+    );
   });
 });
