@@ -230,6 +230,7 @@ export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): 
 const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"]);
 
 const DESKTOP = "Start Docker Desktop (or the docker service)";
+const KIRI = "Start Kiri (open it, or run 'kiri start')";
 const colima = (profile: string | undefined): string =>
   `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
 
@@ -240,7 +241,10 @@ function engineAt(host: string): string | null {
   if (/\/\.docker\/(run|desktop)\/docker\.sock$/.test(host) || /^npipe:.*\/dockerDesktop(Linux|Windows)Engine$/i.test(host)) {
     return DESKTOP;
   }
-  if (/\/\.kiri\/run\/docker\.sock$/.test(host)) return "Start Kiri (open it, or run 'kiri start')";
+  // Kiri: ~/.kiri/run (macOS), /run/kiri (Linux), /mnt/wsl/kiri/sockets/<distro> (WSL), the kiri pipe (Windows).
+  if (/\/(\.kiri\/run|run\/kiri|kiri\/sockets\/[^/]+)\/docker\.sock$/.test(host) || /^npipe:.*\/pipe\/kiri$/i.test(host)) {
+    return KIRI;
+  }
   if (/\/\.orbstack\/run\/docker\.sock$/.test(host)) return "Start OrbStack (open it, or run 'orb start')";
   // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux.
   const profile = /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
@@ -253,7 +257,7 @@ function engineAt(host: string): string | null {
 /** The engine a docker context is named after, and how to start it. */
 function engineNamed(context: string): string | null {
   if (context === "desktop-linux" || context === "desktop-windows") return DESKTOP;
-  if (context === "kiri") return "Start Kiri (open it, or run 'kiri start')";
+  if (context === "kiri") return KIRI;
   if (context === "orbstack") return "Start OrbStack (open it, or run 'orb start')";
   const colimaName = /^colima(?:-(.+))?$/.exec(context);
   if (colimaName) return colima(colimaName[1]);
@@ -265,11 +269,13 @@ function engineNamed(context: string): string | null {
  * The engine behind a docker context, and how to start it. The address
  * decides: it is the daemon that did not answer, whatever the context is
  * called (a context named colima-work can point at the default profile's
- * socket, or at another machine). The name counts only when there is no
- * address to go by.
+ * socket). A local socket no engine is known by falls back to the context's
+ * name (engines move their sockets: Kiri on Linux, COLIMA_HOME); a remote
+ * address (tcp://, ssh://) never gets a start command from a name.
  */
 function knownEngine(context: string, host: string): string | null {
-  return host ? engineAt(host) : engineNamed(context);
+  if (!host) return engineNamed(context);
+  return engineAt(host) ?? (/^(unix|npipe):/i.test(host) ? engineNamed(context) : null);
 }
 
 /**

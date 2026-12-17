@@ -145,19 +145,30 @@ describe("daemonHint", () => {
   const at = (context: string, host: string | null = null) => ({ context, host, missing: false });
   const hint = (endpoint: Parameters<typeof daemonHint>[1]) => daemonHint("docker", endpoint).replace(other, "");
 
-  it("names what to start by the docker context", () => {
+  it("names what to start by each engine's own docker context", () => {
+    const desktop = "Start Docker Desktop (or the docker service)";
+    const kiri = "Start Kiri (open it, or run 'kiri start')";
     expect(daemonHint("podman", null)).toBe(`Start it with 'podman machine start'${other}`);
-    expect(hint(null)).toBe("Start Docker Desktop (or the docker service)");
-    expect(hint(at("default", "unix:///var/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
-    expect(hint(at("desktop-linux"))).toBe("Start Docker Desktop (or the docker service)");
-    expect(hint(at("desktop-windows"))).toBe("Start Docker Desktop (or the docker service)");
-    expect(hint(at("default", "npipe:////./pipe/docker_engine"))).toBe("Start Docker Desktop (or the docker service)");
-    expect(hint(at("kiri"))).toBe("Start Kiri (open it, or run 'kiri start')");
-    expect(hint(at("orbstack"))).toBe("Start OrbStack (open it, or run 'orb start')");
+    expect(hint(null)).toBe(desktop);
+    expect(hint(at("default", "unix:///var/run/docker.sock"))).toBe(desktop);
+    expect(hint(at("default", "npipe:////./pipe/docker_engine"))).toBe(desktop);
+    // The addresses the engines give their contexts.
+    expect(hint(at("desktop-linux", "unix:///Users/me/.docker/run/docker.sock"))).toBe(desktop); // macOS
+    expect(hint(at("desktop-linux", "unix:///home/me/.docker/desktop/docker.sock"))).toBe(desktop); // Linux
+    expect(hint(at("desktop-linux", "npipe:////./pipe/dockerDesktopLinuxEngine"))).toBe(desktop); // Windows
+    expect(hint(at("desktop-windows", "npipe:////./pipe/dockerDesktopWindowsEngine"))).toBe(desktop);
+    expect(hint(at("kiri", "unix:///Users/me/.kiri/run/docker.sock"))).toBe(kiri); // macOS
+    expect(hint(at("kiri", "unix:///run/kiri/docker.sock"))).toBe(kiri); // Linux
+    expect(hint(at("kiri", "unix:///mnt/wsl/kiri/sockets/Ubuntu/docker.sock"))).toBe(kiri); // WSL
+    expect(hint(at("kiri", "npipe:////./pipe/kiri"))).toBe(kiri); // Windows
+    expect(hint(at("orbstack", "unix:///Users/me/.orbstack/run/docker.sock"))).toBe("Start OrbStack (open it, or run 'orb start')");
     expect(hint(at("colima", "unix:///Users/me/.colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
-    expect(hint(at("colima-work"))).toBe("Start Colima ('colima start work')");
-    expect(hint(at("rancher-desktop"))).toBe("Start Rancher Desktop");
+    expect(hint(at("colima-work", "unix:///Users/me/.colima/work/docker.sock"))).toBe("Start Colima ('colima start work')");
+    expect(hint(at("rancher-desktop", "unix:///Users/me/.rd/docker.sock"))).toBe("Start Rancher Desktop");
     expect(hint(at("work-vm", "ssh://me@vm"))).toBe("Start the engine behind docker context 'work-vm'");
+    // A context without an address (Kubernetes only) is named by its name.
+    expect(hint(at("desktop-linux"))).toBe(desktop);
+    expect(hint(at("colima-work"))).toBe("Start Colima ('colima start work')");
   });
 
   it("names it by the socket when DOCKER_HOST or -H bypass the contexts", () => {
@@ -172,6 +183,7 @@ describe("daemonHint", () => {
     expect(hint(at("default", "npipe://\\\\.\\pipe\\dockerDesktopLinuxEngine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "npipe:////./pipe/DockerDesktopWindowsEngine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "unix:///home/me/.config/colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("default", "unix:///run/kiri/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
     expect(hint(at("default", "unix:///run/user/1000/docker.sock"))).toBe("Start the engine at unix:///run/user/1000/docker.sock");
     expect(hint(at("default", "unix:///run/user/1000/podman/podman.sock"))).toMatch(/^Start Podman/);
     expect(hint(at("default", "tcp://10.1.2.3:2375"))).toBe("Start the engine at tcp://10.1.2.3:2375");
@@ -182,9 +194,13 @@ describe("daemonHint", () => {
     expect(hint(at("colima-work", "unix:///Users/me/.colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
     expect(hint(at("orbstack", "unix:///Users/me/.docker/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("desktop-linux", "unix:///Users/me/.kiri/run/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
-    // An address no engine is known by: no start command it might not need.
+    // A local socket no engine is known by: the name (COLIMA_HOME moves Colima's sockets).
+    expect(hint(at("colima", "unix:///Users/me/vms/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("colima-work", "unix:///Users/me/vms/work/docker.sock"))).toBe("Start Colima ('colima start work')");
+    expect(hint(at("kiri", "unix:///var/run/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
+    // A remote address: no start command taken from a name.
     expect(hint(at("colima-work", "tcp://build-box:2376"))).toBe("Start the engine behind docker context 'colima-work'");
-    expect(hint(at("kiri", "unix:///var/run/docker.sock"))).toBe("Start the engine behind docker context 'kiri'");
+    expect(hint(at("orbstack", "ssh://me@vm"))).toBe("Start the engine behind docker context 'orbstack'");
   });
 
   it("says when the named context does not exist, or the CLI cannot use the endpoint", () => {
