@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Gemini CLI extension.** `gemini extensions install https://github.com/mostafasudo/worktree-compose` adds the MCP server and the agent skill in one step.
 - **One-step setup for VS Code and Codex.** The docs give a one-click VS Code install link, a `code --add-mcp` command and `codex mcp add wtc -- wtc mcp`.
 
+### Fixed
+
+- `wtc doctor` judges each worktree's stack the way `wtc list` does: a one-shot service that finished with exit code 0 (a migration) no longer makes it `partial`, and a stack started with `--service` is judged by the services it started.
+- When the daemon does not answer, `wtc doctor` names the docker context and what to start (Kiri, OrbStack or Colima by name, any other context by its name) instead of always Docker Desktop.
+
 ## [2.0.1] - 2026-12-02
 
 ### Fixed

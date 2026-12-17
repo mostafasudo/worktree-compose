@@ -1,6 +1,7 @@
 import {
   composeArgs,
   daemonCheckArgs,
+  daemonStartHint,
   engineFromArgv,
   NO_ENGINE_MESSAGE,
   resolveEngine,
@@ -136,5 +137,19 @@ describe("composeArgs", () => {
     const docker = engineFromArgv(["docker", "compose"]);
     expect(composeArgs(docker, "p1", "up", "-d")).toEqual(["compose", "-p", "p1", "up", "-d"]);
     expect(composeArgs(engineFromArgv(["podman-compose"]), "p1", "down")).toEqual(["-p", "p1", "down"]);
+  });
+});
+
+describe("daemonStartHint", () => {
+  it("names what to start: Podman's machine, Docker Desktop, or the engine behind the context", () => {
+    expect(daemonStartHint("podman", null)).toBe("Start it with 'podman machine start'");
+    for (const context of [null, "default", "desktop-linux"]) {
+      expect(daemonStartHint("docker", context)).toBe("Start Docker Desktop (or the docker service)");
+    }
+    expect(daemonStartHint("docker", "kiri")).toBe("Start Kiri (open it, or run 'kiri start')");
+    expect(daemonStartHint("docker", "orbstack")).toBe("Start OrbStack (open it, or run 'orb start')");
+    expect(daemonStartHint("docker", "colima")).toBe("Start Colima ('colima start')");
+    expect(daemonStartHint("docker", "colima-work")).toBe("Start Colima ('colima start work')");
+    expect(daemonStartHint("docker", "rancher-desktop")).toBe("Start the engine behind docker context 'rancher-desktop'");
   });
 });

@@ -193,6 +193,81 @@ describe("list and doctor (fake engine)", () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
+  it("doctor judges a stack as list does: a finished one-shot service leaves it up", async () => {
+    write(
+      root,
+      "compose.yaml",
+      'services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n  migrate:\n    image: alpine\n    command: ["true"]\n',
+    );
+    commitAll(root, "one-shot service");
+    const a = addWorktree(root, base, "listrepo-a", "a");
+    const statuses = async () => ({
+      list: listWorktrees({ live: false, cwd: root }).rows.map((r) => r.status),
+      doctor: (await doctor({ live: false, cwd: root })).checks.find((c) => c.title === "1 worktree(s)")?.detail,
+    });
+
+    engine.setContainers([
+      podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" }),
+      podmanContainer("listrepo-wt-1-a", "exited", a, { service: "migrate", exitCode: 0 }),
+    ]);
+    expect(await statuses()).toEqual({ list: ["up"], doctor: "1:a (up)" });
+
+    // A failed one-shot service, or one with no container, is a missing part of the stack.
+    engine.setContainers([
+      podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" }),
+      podmanContainer("listrepo-wt-1-a", "exited", a, { service: "migrate", exitCode: 1 }),
+    ]);
+    expect(await statuses()).toEqual({ list: ["partial"], doctor: "1:a (partial)" });
+    engine.setContainers([podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" })]);
+    expect(await statuses()).toEqual({ list: ["partial"], doctor: "1:a (partial)" });
+  });
+
+  it("doctor names the docker context whose engine is down, and what to start", async () => {
+    // A docker CLI whose daemon is down: only `compose version` and `context show` answer.
+    const bin = path.join(base, "docker-bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, "docker"),
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+let context = process.env.DOCKER_CONTEXT || "desktop-linux";
+if (args[0] === "--context") context = args.splice(0, 2)[1];
+if (args[0] === "compose" && args[1] === "version") { console.log("Docker Compose version v2.34.0"); process.exit(0); }
+if (args[0] === "context" && args[1] === "show") { console.log(context); process.exit(0); }
+console.error("Cannot connect to the Docker daemon");
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+    const savedContext = process.env.DOCKER_CONTEXT;
+    const daemonCheck = async () => {
+      const result = await doctor({ live: false, cwd: root });
+      expect(result.ok).toBe(false);
+      return result.checks.find((c) => c.title === "docker daemon not reachable");
+    };
+    try {
+      process.env.WTC_COMPOSE_COMMAND = "docker --context kiri compose";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: kiri",
+        hint: expect.stringMatching(/^Start Kiri \(open it, or run 'kiri start'\), or set WTC_COMPOSE_COMMAND/),
+      });
+
+      process.env.WTC_COMPOSE_COMMAND = "docker compose";
+      process.env.DOCKER_CONTEXT = "colima-work";
+      expect((await daemonCheck())?.hint).toMatch(/^Start Colima \('colima start work'\)/);
+
+      delete process.env.DOCKER_CONTEXT;
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: desktop-linux",
+        hint: expect.stringMatching(/^Start Docker Desktop \(or the docker service\)/),
+      });
+    } finally {
+      if (savedContext === undefined) delete process.env.DOCKER_CONTEXT;
+      else process.env.DOCKER_CONTEXT = savedContext;
+    }
+  });
+
   it("doctor fails on invalid config JSON, naming the file", async () => {
     write(root, ".wtcrc.json", "{ nope");
     const result = await doctor({ live: false, cwd: root });

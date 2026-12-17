@@ -136,6 +136,15 @@ function composeDiffers(ctx: WtcContext, dir: string): boolean {
   return false;
 }
 
+/** The stack's services as its compose file declares them (the main checkout's when the directory's is unreadable). */
+export function declaredServices(ctx: WtcContext, dir: string): ComposeFile["services"] {
+  try {
+    return stackView(ctx, dir).composeFile.services;
+  } catch {
+    return ctx.composeFile.services;
+  }
+}
+
 export function stackView(ctx: WtcContext, dir: string): StackView {
   const base: StackView = {
     composeFile: ctx.composeFile,

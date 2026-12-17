@@ -178,6 +178,36 @@ export function cliCall(engine: Pick<ComposeEngine, "cliArgv">, ...args: string[
   return [engine.cliArgv[0], [...engine.cliArgv.slice(1), ...args]];
 }
 
+/**
+ * The docker context the engine's CLI talks to, as `<cliArgv> context show`
+ * resolves it (following `--context`, `DOCKER_HOST` and `DOCKER_CONTEXT` as
+ * every other call does); null for Podman or when it cannot be told.
+ * Client-only, so it answers while the daemon is down.
+ */
+export function dockerContextName(engine: Pick<ComposeEngine, "cli" | "cliArgv">): string | null {
+  if (engine.cli !== "docker") return null;
+  const [file, args] = cliCall(engine, "context", "show");
+  const name = runSafe(file, args, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })?.trim().split("\n")[0]?.trim();
+  return name || null;
+}
+
+/**
+ * What to start when the engine's daemon does not answer: Podman's machine,
+ * Docker Desktop for its own contexts, else the engine behind the docker
+ * context (OrbStack, Colima and Kiri by name).
+ */
+export function daemonStartHint(cli: ComposeEngine["cli"], context: string | null): string {
+  if (cli === "podman") return "Start it with 'podman machine start'";
+  if (!context || context === "default" || context === "desktop-linux") {
+    return "Start Docker Desktop (or the docker service)";
+  }
+  if (context === "kiri") return "Start Kiri (open it, or run 'kiri start')";
+  if (context === "orbstack") return "Start OrbStack (open it, or run 'orb start')";
+  const colima = /^colima(?:-(.+))?$/.exec(context);
+  if (colima) return `Start Colima ('colima start${colima[1] ? ` ${colima[1]}` : ""}')`;
+  return `Start the engine behind docker context '${context}'`;
+}
+
 /** True for the Compose v2 plugin (`docker compose`, `podman compose`). */
 export function isComposePlugin(engine: ComposeEngine): boolean {
   return engine.compose.length >= 2 && engine.compose.includes("compose", 1);
