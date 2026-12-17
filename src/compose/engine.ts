@@ -283,12 +283,14 @@ function engineNamed(context: string, host: string): string | null {
  * called (a context named colima-work can point at the default profile's
  * socket). The context's name counts when it has no address, or a local
  * socket no engine is known by (engines can move them: a custom Kiri pipe,
- * COLIMA_HOME); a remote address (tcp://, ssh://) never gets a start
- * command from a name.
+ * COLIMA_HOME). A remote address (tcp://, ssh://) never gets a local
+ * engine's start command, from its name or the context's.
  */
 function knownEngine(context: string, host: string): string | null {
   if (!host) return engineNamed(context, "");
-  return engineAt(host) ?? (/^(unix|npipe):/i.test(host) ? engineNamed(context, host.replace(/\\/g, "/")) : null);
+  // Only a local socket names a local engine: tcp://podman-build:2375 is someone else's daemon.
+  if (!/^(unix|npipe):/i.test(host)) return null;
+  return engineAt(host) ?? engineNamed(context, host.replace(/\\/g, "/"));
 }
 
 /**

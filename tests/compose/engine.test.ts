@@ -214,7 +214,10 @@ describe("daemonHint", () => {
     expect(hint(at("colima-work", "unix:///Users/me/vms/default/docker.sock"))).toBe(
       "Start the Colima profile behind this socket ('colima list' shows them)",
     );
-    // A remote address: no start command taken from a name.
+    // A remote address: no local engine's start command, whatever its host or the context is called.
+    expect(hint(at("default", "tcp://podman-build:2375"))).toBe("Start the engine at tcp://podman-build:2375");
+    expect(hint(at("default", "ssh://me@kiri-box/run/kiri/docker.sock"))).toBe("Start the engine at ssh://me@kiri-box/run/kiri/docker.sock");
+    expect(hint(at("work", "tcp://colima-box/.colima/default/docker.sock"))).toBe("Start the engine behind docker context 'work'");
     expect(hint(at("colima-work", "tcp://build-box:2376"))).toBe("Start the engine behind docker context 'colima-work'");
     expect(hint(at("orbstack", "ssh://me@vm"))).toBe("Start the engine behind docker context 'orbstack'");
   });
