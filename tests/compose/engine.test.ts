@@ -150,6 +150,8 @@ describe("daemonHint", () => {
     expect(hint(null)).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "unix:///var/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("desktop-linux"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("desktop-windows"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "npipe:////./pipe/docker_engine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("kiri"))).toBe("Start Kiri (open it, or run 'kiri start')");
     expect(hint(at("orbstack"))).toBe("Start OrbStack (open it, or run 'orb start')");
     expect(hint(at("colima", "unix:///Users/me/.colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
@@ -164,13 +166,21 @@ describe("daemonHint", () => {
     expect(hint(at("default", "unix:///Users/me/.kiri/run/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
     expect(hint(at("default", "unix:///Users/me/.orbstack/run/docker.sock"))).toBe("Start OrbStack (open it, or run 'orb start')");
     expect(hint(at("default", "unix:///Users/me/.docker/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "npipe:////./pipe/dockerDesktopLinuxEngine"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("default", "unix:///home/me/.config/colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("default", "unix:///run/user/1000/docker.sock"))).toBe("Start the engine at unix:///run/user/1000/docker.sock");
     expect(hint(at("default", "unix:///run/user/1000/podman/podman.sock"))).toMatch(/^Start Podman/);
     expect(hint(at("default", "tcp://10.1.2.3:2375"))).toBe("Start the engine at tcp://10.1.2.3:2375");
   });
 
-  it("says when the named context does not exist", () => {
+  it("says when the named context does not exist, or the CLI cannot use the endpoint", () => {
     expect(daemonHint("docker", { context: "typo", host: null, missing: true })).toBe(
-      "Docker context 'typo' does not exist: name one 'docker context ls' lists (in DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND).",
+      "Docker context 'typo' does not exist: pick one 'docker context ls' lists, with 'docker context use', DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND.",
+    );
+    expect(
+      daemonHint("docker", { context: "default", host: null, missing: false, problem: "invalid bind address format: http://x" }),
+    ).toBe(
+      "The docker CLI cannot use this endpoint: fix DOCKER_HOST, DOCKER_TLS_VERIFY and DOCKER_CERT_PATH, -H in WTC_COMPOSE_COMMAND, or the context ('docker context inspect default').",
     );
   });
 });

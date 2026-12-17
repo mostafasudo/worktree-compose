@@ -245,6 +245,7 @@ if (args[0] === "--context") context = args.splice(0, 2)[1];
 if (args[0] === "compose" && args[1] === "version") { console.log("Docker Compose version v2.34.0"); process.exit(0); }
 if (args[0] === "context" && args[1] === "show") { console.log(context); process.exit(0); }
 if (args[0] === "context" && args[1] === "inspect") {
+  if (host && !/^(unix|tcp|npipe|ssh):\\/\\//.test(host)) { console.error("invalid bind address format: " + host); process.exit(1); }
   const endpoint = host ?? hosts[context];
   if (!endpoint) { console.error("context " + JSON.stringify(context) + ": context not found"); process.exit(1); }
   console.log(context + "|" + endpoint);
@@ -284,7 +285,15 @@ process.exit(1);
       process.env.WTC_COMPOSE_COMMAND = "docker -H tcp://10.1.2.3:2375 compose";
       expect((await daemonCheck())?.hint).toMatch(/^Start the engine at tcp:\/\/10\.1\.2\.3:2375, or set/);
 
+      // A DOCKER_HOST the CLI cannot use: `default` exists, the address is the problem.
       process.env.WTC_COMPOSE_COMMAND = "docker compose";
+      process.env.DOCKER_HOST = "http://localhost:2375";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: default (invalid bind address format: http://localhost:2375)",
+        hint: expect.stringMatching(/^The docker CLI cannot use this endpoint: fix DOCKER_HOST/),
+      });
+      delete process.env.DOCKER_HOST;
+
       process.env.DOCKER_CONTEXT = "typo";
       expect(await daemonCheck()).toMatchObject({
         detail: "Docker context: typo (does not exist)",

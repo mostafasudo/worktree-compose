@@ -196,7 +196,13 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
         title: `${engine.cli} daemon not reachable`,
         detail: endpoint
           ? `Docker context: ${endpoint.context}` +
-            (endpoint.missing ? " (does not exist)" : endpoint.host ? ` (${endpoint.host})` : "")
+            (endpoint.missing
+              ? " (does not exist)"
+              : endpoint.problem
+                ? ` (${endpoint.problem})`
+                : endpoint.host
+                  ? ` (${endpoint.host})`
+                  : "")
           : undefined,
         hint: daemonHint(engine.cli, endpoint),
       });

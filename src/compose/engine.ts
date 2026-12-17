@@ -1,5 +1,5 @@
 import path from "node:path";
-import { ENGINE_PROBE_TIMEOUT_MS, runSafe } from "../utils/exec.js";
+import { CommandError, ENGINE_PROBE_TIMEOUT_MS, run, runSafe } from "../utils/exec.js";
 import type { WtcConfig } from "../config.js";
 
 export interface ComposeEngine {
@@ -182,11 +182,15 @@ export function cliCall(engine: Pick<ComposeEngine, "cliArgv">, ...args: string[
 export interface DockerEndpoint {
   /** The docker context: the one `--context` or `DOCKER_CONTEXT` names, else the current one (`default` under `-H` / `DOCKER_HOST`). */
   context: string;
-  /** The daemon's address (`unix:///…/docker.sock`, `tcp://…`); null when the context does not exist or has none. */
+  /** The daemon's address (`unix:///…/docker.sock`, `npipe:…`, `tcp://…`); null when it cannot be told. */
   host: string | null;
   /** The context is named but does not exist. */
   missing: boolean;
+  /** Why the CLI cannot use the endpoint at all (a malformed DOCKER_HOST, missing TLS files): the first line of its error. */
+  problem?: string;
 }
+
+const firstLine = (text: string | null | undefined): string => text?.trim().split("\n")[0]?.trim() ?? "";
 
 /**
  * The context and daemon address the engine's docker CLI uses, as
@@ -197,32 +201,47 @@ export interface DockerEndpoint {
  */
 export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): DockerEndpoint | null {
   if (engine.cli !== "docker") return null;
-  const run = (...args: string[]) => {
-    const [file, argv] = cliCall(engine, ...args);
-    return runSafe(file, argv, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })?.trim().split("\n")[0]?.trim() || null;
-  };
-  const inspected = run("context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}");
-  if (inspected) {
+  const opts = { timeoutMs: ENGINE_PROBE_TIMEOUT_MS };
+  let problem = "";
+  try {
+    const [file, args] = cliCall(engine, "context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}");
+    const inspected = firstLine(run(file, args, opts));
     const bar = inspected.indexOf("|");
     const context = bar < 0 ? inspected : inspected.slice(0, bar);
     const host = bar < 0 ? "" : inspected.slice(bar + 1);
-    if (context) return { context, host: host || null, missing: false };
+    if (context) return { context, host: host && host !== "<no value>" ? host : null, missing: false };
+  } catch (err) {
+    if (err instanceof CommandError) problem = firstLine(err.stderr);
   }
-  // A context that does not exist: `context show` still names it, `inspect` fails.
-  const shown = run("context", "show");
-  return shown ? { context: shown, host: null, missing: true } : null;
+  // `inspect` fails both for a context that does not exist and for an endpoint
+  // the CLI cannot set up (a malformed DOCKER_HOST, missing TLS files);
+  // `context show` still names the context.
+  const [file, args] = cliCall(engine, "context", "show");
+  const context = firstLine(runSafe(file, args, opts));
+  if (!context) return null;
+  if (context !== "default" && /context not found/i.test(problem)) return { context, host: null, missing: true };
+  return { context, host: null, missing: false, ...(problem ? { problem } : {}) };
 }
+
+/** The platform's own daemon address: Docker Desktop's or the docker service's. */
+const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"]);
 
 /** The engine a docker context or daemon socket belongs to, and how to start it. */
 function knownEngine(context: string, host: string): string | null {
-  if (context === "desktop-linux" || /\/\.docker\/(run|desktop)\/docker\.sock$/.test(host)) {
+  if (
+    context === "desktop-linux" ||
+    context === "desktop-windows" ||
+    /\/\.docker\/(run|desktop)\/docker\.sock$/.test(host) ||
+    /^npipe:.*\/dockerDesktop(Linux|Windows)Engine$/i.test(host)
+  ) {
     return "Start Docker Desktop (or the docker service)";
   }
   if (context === "kiri" || /\/\.kiri\/run\/docker\.sock$/.test(host)) return "Start Kiri (open it, or run 'kiri start')";
   if (context === "orbstack" || /\/\.orbstack\/run\/docker\.sock$/.test(host)) {
     return "Start OrbStack (open it, or run 'orb start')";
   }
-  const profile = /^colima(?:-(.+))?$/.exec(context)?.[1] ?? /\/\.colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
+  // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux.
+  const profile = /^colima(?:-(.+))?$/.exec(context)?.[1] ?? /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
   if (/^colima(-|$)/.test(context) || profile !== undefined) {
     return `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
   }
@@ -234,21 +253,28 @@ function knownEngine(context: string, host: string): string | null {
 /**
  * What to start when the engine's daemon does not answer: Podman's machine;
  * the engine a docker context or socket belongs to (Docker Desktop, Kiri,
- * OrbStack, Colima, Rancher Desktop, Podman); else the context or address by name. A context
- * that does not exist is said to be so.
+ * OrbStack, Colima, Rancher Desktop, Podman); else the context or address by
+ * name. A context that does not exist, or an endpoint the CLI cannot use, is
+ * said to be so.
  */
 export function daemonHint(cli: ComposeEngine["cli"], endpoint: DockerEndpoint | null): string {
   const other = ', or set WTC_COMPOSE_COMMAND to use another engine (e.g. "podman compose").';
   if (cli === "podman") return `Start it with 'podman machine start'${other}`;
   if (endpoint?.missing) {
-    return `Docker context '${endpoint.context}' does not exist: name one 'docker context ls' lists (in DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND).`;
+    return `Docker context '${endpoint.context}' does not exist: pick one 'docker context ls' lists, with 'docker context use', DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND.`;
+  }
+  if (endpoint?.problem) {
+    return (
+      `The docker CLI cannot use this endpoint: fix DOCKER_HOST, DOCKER_TLS_VERIFY and DOCKER_CERT_PATH, ` +
+      `-H in WTC_COMPOSE_COMMAND, or the context ('docker context inspect ${endpoint.context}').`
+    );
   }
   const context = endpoint?.context ?? "default";
   const host = endpoint?.host ?? "";
   const known = knownEngine(context, host);
   if (known) return `${known}${other}`;
   if (context !== "default") return `Start the engine behind docker context '${context}'${other}`;
-  if (host && host !== "unix:///var/run/docker.sock") return `Start the engine at ${host}${other}`;
+  if (host && !PLATFORM_HOSTS.has(host.toLowerCase())) return `Start the engine at ${host}${other}`;
   return `Start Docker Desktop (or the docker service)${other}`;
 }
 
