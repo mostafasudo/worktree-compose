@@ -6,3 +6,10 @@ packages:
 # Only resolve releases at least 7 days old (in minutes), as Dependabot's
 # cooldown does: malicious releases are usually found and pulled by then.
 minimumReleaseAge: 10080
+
+# Fixed glob and minimatch for jest's dependencies. pnpm 11 and later read
+# overrides only here (Dependabot runs a recent pnpm); package.json keeps the
+# same ones for pnpm 9 and 10.
+overrides:
+  glob: ^14.0.6
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
