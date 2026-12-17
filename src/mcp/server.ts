@@ -125,8 +125,14 @@ async function runTool(
   }
 }
 
+/** One worktree: its index, or its branch name, directory name or path. */
+const worktreeRef = () =>
+  z.union([z.number().int(), z.string()], {
+    error: "expected a worktree index (an integer) or a branch name, directory name or path (a string)",
+  });
+
 const worktreesSchema = z
-  .array(z.union([z.number().int(), z.string()]))
+  .array(worktreeRef())
   .optional()
   .describe(
     'Worktrees to act on: indices, branch names, directory names or paths (as shown by wtc_list), or "." for the worktree the server runs in. Omit for the worktree the server runs in; when it runs in the main checkout, omitting means every worktree.',
@@ -137,8 +143,7 @@ const allSchema = z
   .optional()
   .describe("Act on every worktree, even when the server runs inside one. Default: false.");
 
-const worktreeSchema = z
-  .union([z.number().int(), z.string()])
+const worktreeSchema = worktreeRef()
   .optional()
   .describe(
     "Worktree whose stack to use: index, branch name, directory name or path. Omit for the worktree the server runs in.",
@@ -332,7 +337,7 @@ export function createMcpServer(): McpServer {
         "List worktrees with index, branch, path, compose project, status (up/partial/exited/down/?), health (healthy/starting/unhealthy), running/total containers, URL, ports, and services: every service with its state, health, exit code and host ports with URLs. The first content item is the JSON array (same as `wtc list --json`); warnings follow as separate items. Rows with orphan=true are removed worktrees whose stack or record remains (clean up with wtc_prune); rows with unavailable set (\"missing\": a locked worktree whose directory is missing, e.g. an unmounted drive; \"main\": it became the main checkout) still exist and are left alone by wtc_prune and wtc_clean. Read-only: never writes wtc's registry.",
       inputSchema: {
         indices: z
-          .array(z.union([z.number().int(), z.string()]))
+          .array(worktreeRef())
           .optional()
           .describe('Only these worktrees: indices, branch names, directory names, paths, or "." for the one the server runs in. Omit for all.'),
       },
@@ -425,8 +430,7 @@ export function createMcpServer(): McpServer {
       description:
         "Copy changed files (committed, staged, unstaged, untracked) from a worktree into the checkout the server runs in, as uncommitted changes; files the worktree deleted are deleted there. Aborts if any of those files has local changes there, or was also changed (committed) on that branch since the worktree branched — unless force is set.",
       inputSchema: {
-        index: z
-          .union([z.number().int(), z.string()])
+        index: worktreeRef()
           .describe("Worktree to promote: index, branch name, or directory name."),
         force: z
           .boolean()

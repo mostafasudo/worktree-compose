@@ -1,0 +1,16 @@
+# pnpm settings. wtc is a single package; pnpm 9 needs `packages` to read
+# this file at all.
+packages:
+  - "."
+
+# Only resolve releases at least 7 days old (in minutes), as Dependabot's
+# cooldown does: malicious releases are usually found and pulled by then.
+minimumReleaseAge: 10080
+
+# Fixed glob and minimatch for jest's dependencies. pnpm 11 and later read
+# overrides only here (Dependabot runs a recent pnpm); pnpm 9 only in
+# package.json, and pnpm 10 (CI) prefers package.json's when it has any.
+# Change both copies: tests/pnpm-config.test.ts fails when they differ.
+overrides:
+  glob: ^14.0.6
+  minimatch@>=7.0.0 <11.0.8: ^11.0.8
