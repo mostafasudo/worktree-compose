@@ -35,7 +35,7 @@ wtc list
 - [How It Works](#how-it-works) — [stable identity](#stable-worktree-identity), [ports](#port-allocation), [project names](#container-isolation-and-compose_project_name), [runtime remapping](#runtime-remapping), [file sync](#file-sync), [env files](#env-files)
 - [Commands](#commands) — [what each one does to your data](#what-each-command-does-to-your-data)
 - [Configuration (Optional)](#configuration-optional)
-- [Docker, Podman, OrbStack, Colima](#docker-podman-orbstack-colima)
+- [Docker, Podman, OrbStack, Colima, Kiri](#docker-podman-orbstack-colima-kiri)
 - [MCP Server](#mcp-server)
 - [Agent Skill](#agent-skill)
 - [Full Example](#full-example)
@@ -59,7 +59,7 @@ Spin up multiple developers or AI agents on the same repo — each in its own [g
 - 📌 **Stable identity** — a worktree keeps its index, ports, and project name; removing one never renumbers the others
 - 🪶 **Heavy stacks** — start a part of the stack, share heavy services with the main checkout, seed volumes from it
 - 🔄 **One-command promote** — pull a worktree's changes back into your branch
-- 🐳 **Docker or Podman** — Docker Compose v2, Podman, OrbStack, Colima
+- 🐳 **Docker or Podman** — Docker Compose v2, Podman, OrbStack, Colima, Kiri
 - 🩺 **`wtc doctor`** — finds what would break isolation before it bites
 - 🤖 **Built-in MCP server + agent skill** — a coding agent starts its stack, waits until it is healthy, runs commands in it and reads its logs
 
@@ -742,9 +742,11 @@ Spacing between where consecutive worktrees' new ports start (default `1`, a pos
 
 ### `composeCommand`
 
-Which compose tool to use instead of auto-detection: exactly one of `"docker compose"`, `"podman compose"`, `"docker-compose"`, or `"podman-compose"` (a string, or an array such as `["podman", "compose"]`). Repository config is limited to these four so a cloned repository can't make `wtc` run an arbitrary program; anything custom goes in the `WTC_COMPOSE_COMMAND` environment variable, which takes precedence. See [Docker, Podman, OrbStack, Colima](#docker-podman-orbstack-colima).
+Which compose tool to use instead of auto-detection: exactly one of `"docker compose"`, `"podman compose"`, `"docker-compose"`, or `"podman-compose"` (a string, or an array such as `["podman", "compose"]`). Repository config is limited to these four so a cloned repository can't make `wtc` run an arbitrary program; anything custom goes in the `WTC_COMPOSE_COMMAND` environment variable, which takes precedence. See [Docker, Podman, OrbStack, Colima, Kiri](#docker-podman-orbstack-colima-kiri).
 
-## Docker, Podman, OrbStack, Colima
+<a id="docker-podman-orbstack-colima"></a>
+
+## Docker, Podman, OrbStack, Colima, Kiri
 
 `wtc` picks the compose command in this order:
 
@@ -756,6 +758,7 @@ Which compose tool to use instead of auto-detection: exactly one of `"docker com
 |--------|-----|
 | Docker Desktop / Docker Engine | `docker compose` (auto-detected) |
 | OrbStack, Colima | through the `docker` CLI and its current context (auto-detected); for another context, `WTC_COMPOSE_COMMAND="docker --context <name> compose"` |
+| [Kiri](https://runkiri.com) | through the `docker` CLI and the `kiri` context it sets up: after `docker context use kiri`, auto-detected; to keep another context as the default, `WTC_COMPOSE_COMMAND="docker --context kiri compose"` |
 | Podman | `podman compose` or `podman-compose` (auto-detected); on macOS and Windows, start its VM with `podman machine start` |
 | Anything else (e.g. `nerdctl compose`) | `WTC_COMPOSE_COMMAND` |
 
@@ -917,7 +920,7 @@ The [changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGE
 
 - **Node.js** >= 20
 - **Git** 2.17 or newer, with worktree support (2.31+ recommended)
-- **Docker** with Compose v2 (`docker compose`), or **Podman** (`podman compose` / `podman-compose`) — see [engines](#docker-podman-orbstack-colima)
+- **Docker** with Compose v2 (`docker compose`), or **Podman** (`podman compose` / `podman-compose`) — see [engines](#docker-podman-orbstack-colima-kiri)
 - Docker Compose 2.24.4 or newer to [remap hardcoded host ports, `container_name` and fixed subnets](#runtime-remapping) and for [shared services](#shared-services); with older engines, write host ports as `${VAR:-default}`
 
 ## Troubleshooting
