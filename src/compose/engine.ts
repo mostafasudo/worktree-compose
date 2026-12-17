@@ -231,8 +231,9 @@ const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe
 
 const DESKTOP = "Start Docker Desktop (or the docker service)";
 const KIRI = "Start Kiri (open it, or run 'kiri start')";
-// On Linux Kiri runs as a service, and in WSL it serves from Windows: 'kiri start' only checks there.
-const KIRI_LINUX = "Start Kiri ('sudo systemctl start kiri')";
+// On Linux Kiri runs as a root service that the user needs the kiri group for (host-access starts and enables
+// it, and grants that), and in WSL it serves from Windows: 'kiri start' only checks there.
+const KIRI_LINUX = "Start Kiri (open it, or run 'sudo kiri host-access $USER')";
 const KIRI_WSL = "Start Kiri on Windows (open it, or run 'kiri start' there)";
 const colima = (profile: string | undefined): string =>
   `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
@@ -249,7 +250,9 @@ function engineAt(host: string): string | null {
   if (/\/kiri\/sockets\/[^/]+\/docker\.sock$/.test(host)) return KIRI_WSL;
   if (/\/\.kiri\/run\/docker\.sock$/.test(host) || /^npipe:.*\/pipe\/kiri$/i.test(host)) return KIRI;
   if (/\/\.orbstack\/run\/docker\.sock$/.test(host)) return "Start OrbStack (open it, or run 'orb start')";
-  // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux.
+  // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux; ~/.colima/docker.sock
+  // is the default profile's, kept from before profiles had folders.
+  if (/\/\.?colima\/docker\.sock$/.test(host)) return colima(undefined);
   const profile = /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
   if (profile !== undefined) return colima(profile);
   if (/\/\.rd\/docker\.sock$/.test(host)) return "Start Rancher Desktop";

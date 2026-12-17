@@ -158,7 +158,7 @@ describe("daemonHint", () => {
     expect(hint(at("desktop-linux", "npipe:////./pipe/dockerDesktopLinuxEngine"))).toBe(desktop); // Windows
     expect(hint(at("desktop-windows", "npipe:////./pipe/dockerDesktopWindowsEngine"))).toBe(desktop);
     expect(hint(at("kiri", "unix:///Users/me/.kiri/run/docker.sock"))).toBe(kiri); // macOS
-    expect(hint(at("kiri", "unix:///run/kiri/docker.sock"))).toBe("Start Kiri ('sudo systemctl start kiri')"); // Linux
+    expect(hint(at("kiri", "unix:///run/kiri/docker.sock"))).toBe("Start Kiri (open it, or run 'sudo kiri host-access $USER')"); // Linux
     expect(hint(at("kiri", "unix:///mnt/wsl/kiri/sockets/Ubuntu/docker.sock"))).toBe(
       "Start Kiri on Windows (open it, or run 'kiri start' there)",
     ); // WSL
@@ -185,8 +185,11 @@ describe("daemonHint", () => {
     expect(hint(at("default", "npipe://\\\\.\\pipe\\dockerDesktopLinuxEngine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "npipe:////./pipe/DockerDesktopWindowsEngine"))).toBe("Start Docker Desktop (or the docker service)");
     expect(hint(at("default", "unix:///home/me/.config/colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    // The default profile's socket from before profiles had folders, which Colima still serves.
+    expect(hint(at("default", "unix:///Users/me/.colima/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("colima", "unix:///Users/me/.colima/docker.sock"))).toBe("Start Colima ('colima start')");
     // Each engine's address on its own, under `default`, so no context name can stand in for it.
-    expect(hint(at("default", "unix:///run/kiri/docker.sock"))).toBe("Start Kiri ('sudo systemctl start kiri')");
+    expect(hint(at("default", "unix:///run/kiri/docker.sock"))).toBe("Start Kiri (open it, or run 'sudo kiri host-access $USER')");
     expect(hint(at("default", "unix:///mnt/wsl/kiri/sockets/Ubuntu/docker.sock"))).toMatch(/^Start Kiri on Windows/);
     expect(hint(at("default", "npipe:////./pipe/kiri"))).toBe("Start Kiri (open it, or run 'kiri start')");
     expect(hint(at("default", "npipe://./pipe/kiri"))).toBe("Start Kiri (open it, or run 'kiri start')");
