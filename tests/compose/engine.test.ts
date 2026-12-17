@@ -177,6 +177,16 @@ describe("daemonHint", () => {
     expect(hint(at("default", "tcp://10.1.2.3:2375"))).toBe("Start the engine at tcp://10.1.2.3:2375");
   });
 
+  it("goes by the address when the context's name says otherwise", () => {
+    // The address is the daemon that did not answer; a name is only a name.
+    expect(hint(at("colima-work", "unix:///Users/me/.colima/default/docker.sock"))).toBe("Start Colima ('colima start')");
+    expect(hint(at("orbstack", "unix:///Users/me/.docker/run/docker.sock"))).toBe("Start Docker Desktop (or the docker service)");
+    expect(hint(at("desktop-linux", "unix:///Users/me/.kiri/run/docker.sock"))).toBe("Start Kiri (open it, or run 'kiri start')");
+    // An address no engine is known by: no start command it might not need.
+    expect(hint(at("colima-work", "tcp://build-box:2376"))).toBe("Start the engine behind docker context 'colima-work'");
+    expect(hint(at("kiri", "unix:///var/run/docker.sock"))).toBe("Start the engine behind docker context 'kiri'");
+  });
+
   it("says when the named context does not exist, or the CLI cannot use the endpoint", () => {
     expect(daemonHint("docker", { context: "typo", host: null, missing: true })).toBe(
       "Docker context 'typo' does not exist: pick one 'docker context ls' lists, with 'docker context use', DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND.",

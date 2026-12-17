@@ -229,30 +229,47 @@ export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): 
 /** The platform's own daemon address: Docker Desktop's or the docker service's. */
 const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"]);
 
-/** The engine a docker context or daemon socket belongs to, and how to start it. */
-function knownEngine(context: string, host: string): string | null {
+const DESKTOP = "Start Docker Desktop (or the docker service)";
+const colima = (profile: string | undefined): string =>
+  `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
+
+/** The engine a daemon socket belongs to, and how to start it. */
+function engineAt(host: string): string | null {
   // Windows pipes may be written with backslashes: npipe://\\.\pipe\docker_engine.
   host = host.replace(/\\/g, "/");
-  if (
-    context === "desktop-linux" ||
-    context === "desktop-windows" ||
-    /\/\.docker\/(run|desktop)\/docker\.sock$/.test(host) ||
-    /^npipe:.*\/dockerDesktop(Linux|Windows)Engine$/i.test(host)
-  ) {
-    return "Start Docker Desktop (or the docker service)";
+  if (/\/\.docker\/(run|desktop)\/docker\.sock$/.test(host) || /^npipe:.*\/dockerDesktop(Linux|Windows)Engine$/i.test(host)) {
+    return DESKTOP;
   }
-  if (context === "kiri" || /\/\.kiri\/run\/docker\.sock$/.test(host)) return "Start Kiri (open it, or run 'kiri start')";
-  if (context === "orbstack" || /\/\.orbstack\/run\/docker\.sock$/.test(host)) {
-    return "Start OrbStack (open it, or run 'orb start')";
-  }
+  if (/\/\.kiri\/run\/docker\.sock$/.test(host)) return "Start Kiri (open it, or run 'kiri start')";
+  if (/\/\.orbstack\/run\/docker\.sock$/.test(host)) return "Start OrbStack (open it, or run 'orb start')";
   // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux.
-  const profile = /^colima(?:-(.+))?$/.exec(context)?.[1] ?? /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
-  if (/^colima(-|$)/.test(context) || profile !== undefined) {
-    return `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
-  }
-  if (context === "rancher-desktop" || /\/\.rd\/docker\.sock$/.test(host)) return "Start Rancher Desktop";
+  const profile = /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
+  if (profile !== undefined) return colima(profile);
+  if (/\/\.rd\/docker\.sock$/.test(host)) return "Start Rancher Desktop";
   if (/podman/.test(host)) return "Start Podman ('podman machine start', or its podman.socket service on Linux)";
   return null;
+}
+
+/** The engine a docker context is named after, and how to start it. */
+function engineNamed(context: string): string | null {
+  if (context === "desktop-linux" || context === "desktop-windows") return DESKTOP;
+  if (context === "kiri") return "Start Kiri (open it, or run 'kiri start')";
+  if (context === "orbstack") return "Start OrbStack (open it, or run 'orb start')";
+  const colimaName = /^colima(?:-(.+))?$/.exec(context);
+  if (colimaName) return colima(colimaName[1]);
+  if (context === "rancher-desktop") return "Start Rancher Desktop";
+  return null;
+}
+
+/**
+ * The engine behind a docker context, and how to start it. The address
+ * decides: it is the daemon that did not answer, whatever the context is
+ * called (a context named colima-work can point at the default profile's
+ * socket, or at another machine). The name counts only when there is no
+ * address to go by.
+ */
+function knownEngine(context: string, host: string): string | null {
+  return host ? engineAt(host) : engineNamed(context);
 }
 
 /**
