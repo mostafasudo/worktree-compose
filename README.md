@@ -149,11 +149,11 @@ To teach an agent the workflow, install the [agent skill](https://github.com/mos
 
 ## Requirements
 
-Node.js 20+, Git 2.17+, and Docker Compose v2 or Podman. OrbStack and Colima work through the `docker` CLI.
+Node.js 20+, Git 2.17+, and Docker Compose v2 or Podman. OrbStack, Colima and [Kiri](https://runkiri.com) work through the `docker` CLI.
 
 ## Docs
 
-The [full documentation](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) has every command and flag, [how ports, env files and remapping work](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#how-it-works), [engines](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#docker-podman-orbstack-colima), [troubleshooting](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#troubleshooting) and [upgrading](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#upgrading).
+The [full documentation](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) has every command and flag, [how ports, env files and remapping work](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#how-it-works), [engines](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#docker-podman-orbstack-colima-kiri), [troubleshooting](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#troubleshooting) and [upgrading](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#upgrading).
 
 ## Contributing
 
