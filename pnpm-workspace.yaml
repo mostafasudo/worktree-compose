@@ -1,4 +1,7 @@
-# pnpm settings (wtc is a single package, not a workspace).
+# pnpm settings. wtc is a single package; pnpm 9 needs `packages` to read
+# this file at all.
+packages:
+  - "."
 
 # Only resolve releases at least 7 days old (in minutes), as Dependabot's
 # cooldown does: malicious releases are usually found and pulled by then.

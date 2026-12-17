@@ -38,7 +38,7 @@ importers:
         specifier: ^22.15.21
         version: 22.20.8
       jest:
-        specifier: ^30.0.0
+        specifier: ^30.5.1
         version: 30.5.2(@types/node@22.20.8)
       ts-jest:
         specifier: ^29.4.0

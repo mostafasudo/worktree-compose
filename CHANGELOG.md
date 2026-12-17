@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
-- Dependencies updated to versions without known vulnerabilities: zod 4 (zod 3 has an unfixed memory exhaustion advisory), and the MCP SDK 1.32 and yaml 2.8.3 as minimum versions, with a fresh lockfile for everything they pull in. jest 30, with glob and minimatch overridden to fixed releases, for development. pnpm installs only releases at least 7 days old.
+- Dependencies updated to versions without known vulnerabilities: zod 4.6.6 or later (every earlier zod, zod 3 included, has a memory exhaustion advisory), and the MCP SDK 1.32 and yaml 2.8.3 as minimum versions, with a fresh lockfile for everything they pull in. jest 30, with glob and minimatch overridden to fixed releases, for development.
 
 ## [2.0.1] - 2026-12-02
 
