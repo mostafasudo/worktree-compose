@@ -766,7 +766,7 @@ Status checks, teardown, and cleanup use the same CLI and global flags as compos
 
 ## MCP Server
 
-Built-in [MCP](https://modelcontextprotocol.io/) server, so AI agents can manage their stacks themselves. It works on the git repository of the directory it starts in — your agent's project. The setups below use the global install.
+Built-in [MCP](https://modelcontextprotocol.io/) server, so AI agents can manage their stacks themselves. It works on the git repository of the directory it starts in — your agent's project. Most setups below use the global install; the Claude Code plugin, the Gemini CLI extension and the VS Code one-click link run it through `npx` instead.
 
 It is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose`, and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose), where you can browse its tools and check its quality score.
 
@@ -786,6 +786,13 @@ claude mcp add --scope user wtc -- wtc mcp
     "wtc": { "command": "wtc", "args": ["mcp"] }
   }
 }
+```
+
+Or install the Claude Code plugin, which adds the MCP server and the [agent skill](#agent-skill) in one step. It runs the server with `npx -y worktree-compose mcp`, so it needs no global install:
+
+```bash
+claude plugin marketplace add mostafasudo/worktree-compose
+claude plugin install worktree-compose@worktree-compose
 ```
 
 **Gemini CLI** — the extension adds the MCP server and the agent skill:
@@ -862,6 +869,8 @@ wtc skill                        # print it
 ```
 
 Re-run `wtc skill --install` after upgrading `wtc`.
+
+The Claude Code plugin and the Gemini CLI extension ([Setup](#setup)) bring their own copy of the skill, so with either one you don't need `wtc skill --install`. Update the plugin with `claude plugin update worktree-compose@worktree-compose`, or the extension with `gemini extensions update worktree-compose`, then restart the client.
 
 ## Full Example
 
