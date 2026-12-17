@@ -193,6 +193,152 @@ describe("list and doctor (fake engine)", () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
+  it("doctor judges a stack as list does: a finished one-shot service leaves it up", async () => {
+    write(
+      root,
+      "compose.yaml",
+      'services:\n  web:\n    image: nginx\n    ports:\n      - "${WEB_PORT:-8080}:80"\n  migrate:\n    image: alpine\n    command: ["true"]\n',
+    );
+    commitAll(root, "one-shot service");
+    const a = addWorktree(root, base, "listrepo-a", "a");
+    const statuses = async () => ({
+      list: listWorktrees({ live: false, cwd: root }).rows.map((r) => r.status),
+      doctor: (await doctor({ live: false, cwd: root })).checks.find((c) => c.title === "1 worktree(s)")?.detail,
+    });
+
+    engine.setContainers([
+      podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" }),
+      podmanContainer("listrepo-wt-1-a", "exited", a, { service: "migrate", exitCode: 0 }),
+    ]);
+    expect(await statuses()).toEqual({ list: ["up"], doctor: "1:a (up)" });
+
+    // A failed one-shot service, or one with no container, is a missing part of the stack.
+    engine.setContainers([
+      podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" }),
+      podmanContainer("listrepo-wt-1-a", "exited", a, { service: "migrate", exitCode: 1 }),
+    ]);
+    expect(await statuses()).toEqual({ list: ["partial"], doctor: "1:a (partial)" });
+    engine.setContainers([podmanContainer("listrepo-wt-1-a", "running", a, { service: "web" })]);
+    expect(await statuses()).toEqual({ list: ["partial"], doctor: "1:a (partial)" });
+  });
+
+  it("doctor names the docker context whose engine is down, and what to start", async () => {
+    // A docker CLI whose daemon is down: only `compose version` and the client-side
+    // `context show` / `context inspect` answer, resolving the context as docker does.
+    const bin = path.join(base, "docker-bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(bin, "docker"),
+      `#!${process.execPath}
+const args = process.argv.slice(2);
+const hosts = {
+  default: "unix:///var/run/docker.sock",
+  "desktop-linux": "unix:///Users/me/.docker/run/docker.sock",
+  kiri: "unix:///Users/me/.kiri/run/docker.sock",
+  "colima-work": "unix:///Users/me/.colima/work/docker.sock",
+  k8sonly: "<no value>",
+};
+// A config.json the CLI cannot parse: it warns before anything else.
+if (process.env.FAKE_DOCKER_CONFIG_WARNING) console.error("WARNING: Error parsing config file (/x/config.json): unexpected EOF");
+let context = process.env.DOCKER_CONTEXT || "desktop-linux";
+let host = null;
+if (process.env.DOCKER_HOST) { context = "default"; host = process.env.DOCKER_HOST; }
+if (args[0] === "-H") { context = "default"; host = args.splice(0, 2)[1]; }
+if (args[0] === "--context") context = args.splice(0, 2)[1];
+if (args[0] === "compose" && args[1] === "version") { console.log("Docker Compose version v2.34.0"); process.exit(0); }
+if (args[0] === "context" && args[1] === "show") { console.log(context); process.exit(0); }
+if (args[0] === "context" && args[1] === "inspect") {
+  if (host && !/^(unix|tcp|npipe|ssh):\\/\\//.test(host)) { console.error("invalid bind address format: " + host); process.exit(1); }
+  const endpoint = host ?? hosts[context];
+  if (!endpoint) { console.error("context " + JSON.stringify(context) + ": context not found"); process.exit(1); }
+  console.log(context + "|" + endpoint);
+  process.exit(0);
+}
+console.error("Cannot connect to the Docker daemon");
+process.exit(1);
+`,
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+    const saved = {
+      DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+      DOCKER_HOST: process.env.DOCKER_HOST,
+      FAKE_DOCKER_CONFIG_WARNING: process.env.FAKE_DOCKER_CONFIG_WARNING,
+    };
+    const daemonCheck = async () => {
+      const result = await doctor({ live: false, cwd: root });
+      expect(result.ok).toBe(false);
+      return result.checks.find((c) => c.title === "docker daemon not reachable");
+    };
+    try {
+      delete process.env.DOCKER_HOST;
+      process.env.WTC_COMPOSE_COMMAND = "docker --context kiri compose";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: kiri (unix:///Users/me/.kiri/run/docker.sock)",
+        hint: expect.stringMatching(/^Start Kiri \(open it, or run 'kiri start'\), or set WTC_COMPOSE_COMMAND/),
+      });
+
+      process.env.WTC_COMPOSE_COMMAND = "docker compose";
+      process.env.DOCKER_CONTEXT = "colima-work";
+      expect((await daemonCheck())?.hint).toMatch(/^Start Colima \('colima start work'\)/);
+
+      // DOCKER_HOST and -H bypass the contexts: the socket says which engine it is.
+      process.env.DOCKER_HOST = "unix:///Users/me/.colima/default/docker.sock";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: default (unix:///Users/me/.colima/default/docker.sock)",
+        hint: expect.stringMatching(/^Start Colima \('colima start'\)/),
+      });
+      delete process.env.DOCKER_HOST;
+      process.env.WTC_COMPOSE_COMMAND = "docker -H tcp://10.1.2.3:2375 compose";
+      expect((await daemonCheck())?.hint).toMatch(/^Start the engine at tcp:\/\/10\.1\.2\.3:2375, or set/);
+
+      // A DOCKER_HOST the CLI cannot use: `default` exists, the address is the problem.
+      process.env.WTC_COMPOSE_COMMAND = "docker compose";
+      process.env.DOCKER_HOST = "http://localhost:2375";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: default (invalid bind address format: http://localhost:2375)",
+        hint: expect.stringMatching(/^The docker CLI cannot use this endpoint: fix DOCKER_HOST/),
+      });
+      delete process.env.DOCKER_HOST;
+
+      process.env.DOCKER_CONTEXT = "typo";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: typo (does not exist)",
+        hint: expect.stringMatching(/^Docker context 'typo' does not exist/),
+      });
+
+      // The warning comes before the error: it is neither the problem nor hides "not found".
+      process.env.FAKE_DOCKER_CONFIG_WARNING = "1";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: typo (does not exist)",
+        hint: expect.stringMatching(/^Docker context 'typo' does not exist/),
+      });
+      delete process.env.DOCKER_CONTEXT;
+      process.env.DOCKER_HOST = "http://localhost:2375";
+      expect((await daemonCheck())?.detail).toBe("Docker context: default (invalid bind address format: http://localhost:2375)");
+      delete process.env.DOCKER_HOST;
+      delete process.env.FAKE_DOCKER_CONFIG_WARNING;
+
+      // A context without a docker endpoint (a Kubernetes-only one) has no address to show.
+      process.env.DOCKER_CONTEXT = "k8sonly";
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: k8sonly",
+        hint: expect.stringMatching(/^Start the engine behind docker context 'k8sonly'/),
+      });
+
+      delete process.env.DOCKER_CONTEXT;
+      expect(await daemonCheck()).toMatchObject({
+        detail: "Docker context: desktop-linux (unix:///Users/me/.docker/run/docker.sock)",
+        hint: expect.stringMatching(/^Start Docker Desktop \(or the docker service\)/),
+      });
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
   it("doctor fails on invalid config JSON, naming the file", async () => {
     write(root, ".wtcrc.json", "{ nope");
     const result = await doctor({ live: false, cwd: root });

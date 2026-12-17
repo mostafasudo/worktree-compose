@@ -1,8 +1,8 @@
-import { listContainers } from "../compose/status.js";
+import { listContainers, stackStatus } from "../compose/status.js";
 import { runAsync, tailLines } from "../utils/exec.js";
 import { composeArgs, composeBin } from "../compose/engine.js";
 import type { ComposeEngine } from "../compose/engine.js";
-import type { PsContainer } from "../compose/status.js";
+import type { PsContainer, StackState, StackStatus } from "../compose/status.js";
 import type { ComposeService } from "../compose/types.js";
 import type { ComposeCallEnv } from "./compose.js";
 
@@ -140,6 +140,75 @@ export function readiness(services: ServiceState[]): Readiness {
   const pending = services.filter((s) => serviceVerdict(s) === "pending");
   // A stack with no container at all has nothing left to wait for.
   return { ready: failed.length === 0 && pending.length === 0, services, failed, pending };
+}
+
+/** How a stack stands, as `wtc list` and `wtc doctor` both report it. */
+export interface StackJudgement {
+  /** up · partial · exited · down · ? (engine unavailable) */
+  status: StackStatus;
+  /**
+   * `healthy` (every started service ready), `starting` (some still coming
+   * up), `unhealthy` (one failed its healthcheck, exited with an error, or
+   * has no container although the stack should run it); null when nothing runs.
+   */
+  health: "healthy" | "unhealthy" | "starting" | null;
+  /** The stack's services, as its containers report them. */
+  states: ServiceState[];
+}
+
+export interface StackInput {
+  project: string;
+  /** Running and total containers, or null when the engine cannot be reached. */
+  state: StackState | null;
+  /** The engine's containers (none when it could only count them per project). */
+  containers: PsContainer[];
+  /** The services its compose file declares. */
+  declared: ComposeService[];
+  /** The services the worktree was started with (`--service`), if any. */
+  selection?: readonly string[] | null;
+  shared: ReadonlySet<string>;
+  /** Its compose file is the one read (a worktree that is there): a service without a container is then missing. */
+  live: boolean;
+}
+
+/**
+ * Judge a stack from its containers. A one-shot service that finished
+ * cleanly (a migration) is not a missing part of it: with everything else
+ * running, the stack is up. A service it should run that has no container
+ * makes a running stack partial.
+ */
+export function judgeStack(input: StackInput): StackJudgement {
+  const { project, state, containers, declared, selection, shared, live } = input;
+  const states = stackServices(containers, project);
+  // A stack started with a selection is judged by those services: the others are stopped on purpose.
+  const started = serviceClosure(declared, selection, shared);
+  const ready = readiness(started ? states.filter((s) => started.has(s.service)) : states);
+  const anyRunning = states.some((s) => s.state === "running");
+  // A service the stack should run but that has no container (removed, never
+  // created) is a missing part of it, whatever the containers that exist say.
+  // Only where that can be told: a worktree that is there (its compose file is
+  // the one read), on an engine that says which service a container belongs to.
+  const labelled = containers.some((c) => c.project === project && !c.oneoff && !!c.service);
+  const missing =
+    live && labelled
+      ? expectedServices(declared, selection, shared).filter((name) => !states.some((s) => s.service === name))
+      : [];
+  const settled =
+    anyRunning &&
+    missing.length === 0 &&
+    states.every((s) => s.state === "running" || (s.state === "exited" && s.exitCode === 0));
+  const status = settled ? "up" : stackStatus(state);
+  return {
+    status: anyRunning && missing.length > 0 && status === "up" ? "partial" : status,
+    health: !anyRunning
+      ? null
+      : ready.failed.length > 0 || missing.length > 0
+        ? "unhealthy"
+        : ready.pending.length > 0
+          ? "starting"
+          : "healthy",
+    states,
+  };
 }
 
 export interface WaitOptions {

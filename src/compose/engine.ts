@@ -1,5 +1,5 @@
 import path from "node:path";
-import { ENGINE_PROBE_TIMEOUT_MS, runSafe } from "../utils/exec.js";
+import { CommandError, ENGINE_PROBE_TIMEOUT_MS, run, runSafe } from "../utils/exec.js";
 import type { WtcConfig } from "../config.js";
 
 export interface ComposeEngine {
@@ -176,6 +176,149 @@ export function composeBin(engine: ComposeEngine): string {
 /** `[file, args]` for a container-CLI call (`ps`, `volume ls`, …) on the engine's daemon. */
 export function cliCall(engine: Pick<ComposeEngine, "cliArgv">, ...args: string[]): [string, string[]] {
   return [engine.cliArgv[0], [...engine.cliArgv.slice(1), ...args]];
+}
+
+/** Where an engine's docker CLI sends its calls. */
+export interface DockerEndpoint {
+  /** The docker context: the one `--context` or `DOCKER_CONTEXT` names, else the current one (`default` under `-H` / `DOCKER_HOST`). */
+  context: string;
+  /** The daemon's address (`unix:///…/docker.sock`, `npipe:…`, `tcp://…`); null when it cannot be told. */
+  host: string | null;
+  /** The context is named but does not exist. */
+  missing: boolean;
+  /** Why the CLI cannot use the endpoint at all (a malformed DOCKER_HOST, missing TLS files): the first line of its error. */
+  problem?: string;
+}
+
+const firstLine = (text: string | null | undefined): string => text?.trim().split("\n")[0]?.trim() ?? "";
+/** The CLI prints warnings (a config.json it cannot parse) before its fatal error. */
+const lastLine = (text: string): string => text.trim().split("\n").at(-1)?.trim() ?? "";
+
+/**
+ * The context and daemon address the engine's docker CLI uses, as
+ * `<cliArgv> context inspect` resolves them: it follows `--context`, `-H`,
+ * `DOCKER_CONTEXT` and `DOCKER_HOST` as every other call does. Null for
+ * Podman, or when the CLI cannot tell. Client-only, so it answers while the
+ * daemon is down; only asked when it does not answer.
+ */
+export function dockerEndpoint(engine: Pick<ComposeEngine, "cli" | "cliArgv">): DockerEndpoint | null {
+  if (engine.cli !== "docker") return null;
+  const opts = { timeoutMs: ENGINE_PROBE_TIMEOUT_MS };
+  let stderr = "";
+  try {
+    const [file, args] = cliCall(engine, "context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}");
+    const inspected = firstLine(run(file, args, opts));
+    const bar = inspected.indexOf("|");
+    const context = bar < 0 ? inspected : inspected.slice(0, bar);
+    const host = bar < 0 ? "" : inspected.slice(bar + 1);
+    if (context) return { context, host: host && host !== "<no value>" ? host : null, missing: false };
+  } catch (err) {
+    if (err instanceof CommandError) stderr = err.stderr;
+  }
+  // `inspect` fails both for a context that does not exist and for an endpoint
+  // the CLI cannot set up (a malformed DOCKER_HOST, missing TLS files);
+  // `context show` still names the context.
+  const [file, args] = cliCall(engine, "context", "show");
+  const context = firstLine(runSafe(file, args, opts));
+  if (!context) return null;
+  if (context !== "default" && /context not found/i.test(stderr)) return { context, host: null, missing: true };
+  const problem = lastLine(stderr);
+  return { context, host: null, missing: false, ...(problem ? { problem } : {}) };
+}
+
+/** The platform's own daemon address: Docker Desktop's or the docker service's. */
+const PLATFORM_HOSTS = new Set(["unix:///var/run/docker.sock", "npipe:////./pipe/docker_engine"]);
+
+const DESKTOP = "Start Docker Desktop (or the docker service)";
+const KIRI = "Start Kiri (open it, or run 'kiri start')";
+// On Linux Kiri runs as a root service that the user needs the kiri group for (host-access starts and enables
+// it, and grants that), and in WSL it serves from Windows: 'kiri start' only checks there.
+const KIRI_LINUX = "Start Kiri (open it, or run 'sudo kiri host-access $USER')";
+const KIRI_WSL = "Start Kiri on Windows (open it, or run 'kiri start' there)";
+const colima = (profile: string | undefined): string =>
+  `Start Colima ('colima start${profile && profile !== "default" ? ` ${profile}` : ""}')`;
+
+/** The engine a daemon socket belongs to, and how to start it. */
+function engineAt(host: string): string | null {
+  // Windows pipes may be written with backslashes: npipe://\\.\pipe\docker_engine.
+  host = host.replace(/\\/g, "/");
+  if (/\/\.docker\/(run|desktop)\/docker\.sock$/.test(host) || /^npipe:.*\/dockerDesktop(Linux|Windows)Engine$/i.test(host)) {
+    return DESKTOP;
+  }
+  // Kiri: ~/.kiri/run (macOS), /run/kiri (Linux), /mnt/wsl/kiri/sockets/<distro> (WSL), the kiri pipe (Windows).
+  if (/\/run\/kiri\/docker\.sock$/.test(host)) return KIRI_LINUX;
+  if (/\/kiri\/sockets\/[^/]+\/docker\.sock$/.test(host)) return KIRI_WSL;
+  if (/\/\.kiri\/run\/docker\.sock$/.test(host) || /^npipe:.*\/pipe\/kiri$/i.test(host)) return KIRI;
+  if (/\/\.orbstack\/run\/docker\.sock$/.test(host)) return "Start OrbStack (open it, or run 'orb start')";
+  // Colima keeps its sockets in ~/.colima/<profile>, or ~/.config/colima/<profile> on Linux; ~/.colima/docker.sock
+  // is the default profile's, kept from before profiles had folders.
+  if (/\/\.?colima\/docker\.sock$/.test(host)) return colima(undefined);
+  const profile = /\/\.?colima\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
+  if (profile !== undefined) return colima(profile);
+  if (/\/\.rd\/docker\.sock$/.test(host)) return "Start Rancher Desktop";
+  if (/podman/.test(host)) return "Start Podman ('podman machine start', or its podman.socket service on Linux)";
+  return null;
+}
+
+/** The engine a docker context is named after, and how to start it; `host` is its local socket, if any. */
+function engineNamed(context: string, host: string): string | null {
+  if (context === "desktop-linux" || context === "desktop-windows") return DESKTOP;
+  if (context === "kiri") return KIRI;
+  if (context === "orbstack") return "Start OrbStack (open it, or run 'orb start')";
+  const colimaName = /^colima(?:-(.+))?$/.exec(context);
+  if (colimaName) {
+    // Colima's sockets are <home>/<profile>/docker.sock (COLIMA_HOME moves <home>). A folder that is not the
+    // name's profile leaves the profile unknown: no start command that might start the wrong one.
+    const folder = /\/([^/]+)\/docker\.sock$/.exec(host)?.[1];
+    if (folder && folder !== (colimaName[1] ?? "default")) return "Start the Colima profile behind this socket ('colima list' shows them)";
+    return colima(colimaName[1]);
+  }
+  if (context === "rancher-desktop") return "Start Rancher Desktop";
+  return null;
+}
+
+/**
+ * The engine behind a docker context, and how to start it. The address
+ * decides: it is the daemon that did not answer, whatever the context is
+ * called (a context named colima-work can point at the default profile's
+ * socket). The context's name counts when it has no address, or a local
+ * socket no engine is known by (engines can move them: a custom Kiri pipe,
+ * COLIMA_HOME). A remote address (tcp://, ssh://) never gets a local
+ * engine's start command, from its name or the context's.
+ */
+function knownEngine(context: string, host: string): string | null {
+  if (!host) return engineNamed(context, "");
+  // Only a local socket names a local engine: tcp://podman-build:2375 is someone else's daemon.
+  if (!/^(unix|npipe):/i.test(host)) return null;
+  return engineAt(host) ?? engineNamed(context, host.replace(/\\/g, "/"));
+}
+
+/**
+ * What to start when the engine's daemon does not answer: Podman's machine;
+ * the engine a docker context or socket belongs to (Docker Desktop, Kiri,
+ * OrbStack, Colima, Rancher Desktop, Podman); else the context or address by
+ * name. A context that does not exist, or an endpoint the CLI cannot use, is
+ * said to be so.
+ */
+export function daemonHint(cli: ComposeEngine["cli"], endpoint: DockerEndpoint | null): string {
+  const other = ', or set WTC_COMPOSE_COMMAND to use another engine (e.g. "podman compose").';
+  if (cli === "podman") return `Start it with 'podman machine start'${other}`;
+  if (endpoint?.missing) {
+    return `Docker context '${endpoint.context}' does not exist: pick one 'docker context ls' lists, with 'docker context use', DOCKER_CONTEXT, or --context in WTC_COMPOSE_COMMAND.`;
+  }
+  if (endpoint?.problem) {
+    return (
+      `The docker CLI cannot use this endpoint: fix DOCKER_HOST, DOCKER_TLS_VERIFY and DOCKER_CERT_PATH, ` +
+      `-H in WTC_COMPOSE_COMMAND, or the context ('docker context inspect ${endpoint.context}').`
+    );
+  }
+  const context = endpoint?.context ?? "default";
+  const host = endpoint?.host ?? "";
+  const known = knownEngine(context, host);
+  if (known) return `${known}${other}`;
+  if (context !== "default") return `Start the engine behind docker context '${context}'${other}`;
+  if (host && !PLATFORM_HOSTS.has(host.replace(/\\/g, "/").toLowerCase())) return `Start the engine at ${host}${other}`;
+  return `Start Docker Desktop (or the docker service)${other}`;
 }
 
 /** True for the Compose v2 plugin (`docker compose`, `podman compose`). */

@@ -4,8 +4,8 @@ import { neededUntrackedFiles } from "../sync/files.js";
 import { loadConfigWithSource } from "../config.js";
 import { resolveComposeRoots } from "../compose/detect.js";
 import { parseComposeFiles } from "../compose/parse.js";
-import { daemonCheckArgs, resolveEngine } from "../compose/engine.js";
-import { createStackProbe, stackStatus } from "../compose/status.js";
+import { daemonCheckArgs, daemonHint, dockerEndpoint, resolveEngine } from "../compose/engine.js";
+import { createStackProbe } from "../compose/status.js";
 import {
   composeIsolationWarnings,
   hostPortsInEnvironment,
@@ -17,7 +17,8 @@ import { decideRemap } from "../compose/override.js";
 import { extractPortMappings } from "../ports/extract.js";
 import { portLabel } from "../ports/allocate.js";
 import { isPortBusy } from "../ports/probe.js";
-import { stackAllocations, stackRemap } from "./compose.js";
+import { declaredServices, stackAllocations, stackRemap } from "./compose.js";
+import { judgeStack } from "./health.js";
 import { DEFAULT_ENV_FILE, findEnvSource } from "../sync/env.js";
 import { getRepoInfo } from "../git/repo.js";
 import { ENGINE_PROBE_TIMEOUT_MS, runSafe } from "../utils/exec.js";
@@ -185,17 +186,27 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
   if (engine) {
     const [file, args] = daemonCheckArgs(engine);
     daemonUp = runSafe(file, args, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS }) !== null;
-    const start =
-      engine.cli === "podman" ? "Start it with 'podman machine start'" : "Start Docker Desktop (or the docker service)";
-    add(
-      daemonUp
-        ? { status: "ok", title: `${engine.cli} daemon reachable` }
-        : {
-            status: "fail",
-            title: `${engine.cli} daemon not reachable`,
-            hint: `${start}, or set WTC_COMPOSE_COMMAND to use another engine (e.g. "podman compose").`,
-          },
-    );
+    if (daemonUp) {
+      add({ status: "ok", title: `${engine.cli} daemon reachable` });
+    } else {
+      // Only asked when it matters: which engine to start depends on the context and its socket.
+      const endpoint = dockerEndpoint(engine);
+      add({
+        status: "fail",
+        title: `${engine.cli} daemon not reachable`,
+        detail: endpoint
+          ? `Docker context: ${endpoint.context}` +
+            (endpoint.missing
+              ? " (does not exist)"
+              : endpoint.problem
+                ? ` (${endpoint.problem})`
+                : endpoint.host
+                  ? ` (${endpoint.host})`
+                  : "")
+          : undefined,
+        hint: daemonHint(engine.cli, endpoint),
+      });
+    }
   }
 
   if (!composeFile) return finish();
@@ -369,7 +380,20 @@ export async function doctor(io: CoreIo): Promise<DoctorResult> {
 
   const probe = createStackProbe(daemonUp && composeWorks ? engine : null, null, ctx.repoRoot);
   const byIndex = [...ctx.worktrees].sort((a, b) => a.index - b.index);
-  const summary = byIndex.map((w) => `${w.index}:${w.branch} (${stackStatus(probe.state(w.project))})`);
+  // Judged as `wtc list` judges it: a finished one-shot service does not make a stack partial.
+  const containers = probe.containers() ?? [];
+  const summary = byIndex.map((w) => {
+    const { status } = judgeStack({
+      project: w.project,
+      state: probe.state(w.project),
+      containers,
+      declared: declaredServices(ctx, w.path),
+      selection: w.services,
+      shared: ctx.sharedServices,
+      live: true,
+    });
+    return `${w.index}:${w.branch} (${status})`;
+  });
   add({
     status: "ok",
     title: `${ctx.worktrees.length} worktree(s)`,
