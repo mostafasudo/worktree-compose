@@ -14,7 +14,7 @@ Every worktree gets its own ports, database, cache, and containers.
 [![DevHunt](https://img.shields.io/badge/DevHunt-%231%20Product%20of%20the%20Week-ff6154)](https://devhunt.org/tool/worktree-compose)
 [![Glama MCP server](https://glama.ai/mcp/servers/mostafasudo/worktree-compose/badges/score.svg)](https://glama.ai/mcp/servers/mostafasudo/worktree-compose)
 
-**[Website](https://www.worktree-compose.com)** · [Docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) · [Changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGELOG.md) · [Agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md)
+**[Website](https://www.worktree-compose.com)** · [Guides](https://www.worktree-compose.com/guides) · [Docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) · [Changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGELOG.md) · [Agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md)
 
 If `wtc` saves you a port clash, a ⭐ helps other people find it.
 
@@ -22,7 +22,7 @@ If `wtc` saves you a port clash, a ⭐ helps other people find it.
 
 </div>
 
-Put several AI agents or developers on one repo, each in its own [git worktree](https://git-scm.com/docs/git-worktree), and they fight over one Docker Compose setup: the same ports, the same database, the same container names. `wtc` reads the compose file you already have and gives each worktree a stack of its own, so they all run side by side. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
+Run one Docker Compose project in several [git worktrees](https://git-scm.com/docs/git-worktree), one per AI coding agent or developer, and the stacks collide: `port is already allocated`, container name conflicts, one database shared by every branch, and new worktrees without their `.env`. `wtc` reads the compose file you already have and gives each worktree a stack of its own (its own host ports, containers, database volume and env files), so they all run side by side. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
 
 <div align="center">
 
