@@ -22,7 +22,7 @@ If `wtc` saves you a port clash, a ⭐ helps other people find it.
 
 </div>
 
-Run one Docker Compose project in several [git worktrees](https://git-scm.com/docs/git-worktree), one per AI coding agent or developer, and the stacks collide: `port is already allocated`, container name conflicts, one database shared by every branch, and new worktrees without their `.env`. `wtc` reads the compose file you already have and gives each worktree a stack of its own (its own host ports, containers, database volume and env files), so they all run side by side. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
+Run one Docker Compose project in several [git worktrees](https://git-scm.com/docs/git-worktree), one per AI coding agent or developer, and the stacks collide: `port is already allocated`, container name conflicts, one database shared by every branch, and new worktrees without their `.env`. `wtc` reads the compose file you already have and gives each worktree a stack of its own (its own host ports, containers, database volume and env files), so they all run side by side. A few compose settings stay shared, such as host port ranges, `network_mode: host` and volumes with a fixed `name:`; `wtc doctor` lists them, and [the docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#settings-that-break-isolation) say what to change. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
 
 <div align="center">
 
