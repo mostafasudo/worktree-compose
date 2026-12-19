@@ -15,6 +15,26 @@ describe("agent tool setup files", () => {
     const { version } = JSON.parse(read("package.json"));
     expect(JSON.parse(read("gemini-extension.json")).version).toBe(version);
     expect(JSON.parse(read("plugin/.claude-plugin/plugin.json")).version).toBe(version);
+    expect(JSON.parse(read("plugin/plugin.json")).version).toBe(version);
+  });
+
+  it("pins the plugin's MCP server to the released package version", () => {
+    const { version } = JSON.parse(read("package.json"));
+    const args = ["-y", `worktree-compose@${version}`, "mcp"];
+    expect(JSON.parse(read("plugin/.mcp.json")).mcpServers.wtc).toEqual({ command: "npx", args });
+    expect(JSON.parse(read("plugin/mcp.json"))).toEqual({
+      $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+      mcpServers: { wtc: { type: "stdio", command: "npx", args } },
+    });
+    expect(read("plugin/README.md")).toContain(`npx -y worktree-compose@${version} mcp`);
+  });
+
+  it("keeps the Agent Plugins manifest to the fields its schema allows", () => {
+    const manifest = JSON.parse(read("plugin/plugin.json"));
+    const allowed = ["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"];
+    expect(manifest.$schema).toBe("https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+    expect(Object.keys(manifest).filter((key) => !allowed.includes(key))).toEqual([]);
+    expect(manifest.name).toBe(JSON.parse(read("plugin/.claude-plugin/plugin.json")).name);
   });
 
   it("runs the Gemini CLI extension's MCP server in the user's workspace", () => {
