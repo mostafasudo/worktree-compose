@@ -18,6 +18,10 @@ describe("agent tool setup files", () => {
     expect(JSON.parse(read("plugin/plugin.json")).version).toBe(version);
   });
 
+  it("bumps every copy of the version with `npm version`", () => {
+    expect(JSON.parse(read("package.json")).scripts.version).toContain("node scripts/sync-version.mjs");
+  });
+
   it("pins the plugin's MCP server to the released package version", () => {
     const { version } = JSON.parse(read("package.json"));
     const args = ["-y", `worktree-compose@${version}`, "mcp"];
