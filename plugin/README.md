@@ -18,6 +18,6 @@ claude plugin marketplace add mostafasudo/worktree-compose
 claude plugin install worktree-compose@worktree-compose
 ```
 
-The folder also has an Agent Plugins manifest (`plugin.json` and `mcp.json`) for clients that read that format.
+The folder also has an Agent Plugins manifest (`plugin.json` and `mcp.json`) and a Grok Build manifest (`.cursor-plugin/plugin.json`) for clients that read those formats.
 
 Full docs: https://github.com/mostafasudo/worktree-compose
