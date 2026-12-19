@@ -16,6 +16,7 @@ describe("agent tool setup files", () => {
     expect(JSON.parse(read("gemini-extension.json")).version).toBe(version);
     expect(JSON.parse(read("plugin/.claude-plugin/plugin.json")).version).toBe(version);
     expect(JSON.parse(read("plugin/plugin.json")).version).toBe(version);
+    expect(JSON.parse(read("plugin/.cursor-plugin/plugin.json")).version).toBe(version);
   });
 
   it("bumps every copy of the version with `npm version`", () => {

@@ -25,6 +25,7 @@ edit("gemini-extension.json", versionField);
 edit("server.json", versionField);
 edit("plugin/.claude-plugin/plugin.json", versionField);
 edit("plugin/plugin.json", versionField);
+edit("plugin/.cursor-plugin/plugin.json", versionField);
 edit("plugin/.mcp.json", npxPin);
 edit("plugin/mcp.json", npxPin);
 edit("plugin/README.md", npxPin);
