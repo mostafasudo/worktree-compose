@@ -2,7 +2,7 @@
 
 Gives each git worktree its own Docker Compose stack, so parallel coding agent sessions don't share ports, databases or containers.
 
-This plugin holds only the worktree-compose skill. Claude runs the `wtc` command, or `npx -y worktree-compose` when `wtc` isn't installed, through its usual shell, so each command goes through Claude Code's normal permission prompts. Those commands run `git` and `docker compose` (or `podman compose`) in your repository and its worktrees. wtc sends no telemetry.
+This plugin holds only the worktree-compose skill. Claude runs the `wtc` command, or `npx -y worktree-compose` when `wtc` isn't installed, through its usual shell, so each command goes through Claude Code's normal permission prompts. Those commands run `git` and `docker compose` (or `podman compose`) in your repository and its worktrees. wtc collects no data and sends no telemetry. Privacy policy: https://www.worktree-compose.com/privacy
 
 Requires Node.js 20+, Git 2.17+ and Docker Compose v2 or Podman.
 
