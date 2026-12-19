@@ -39,7 +39,13 @@
     "coding-agents",
     "claude-code",
     "mcp-server",
-    "dev-environment"
+    "dev-environment",
+    "port-conflict",
+    "database-per-worktree",
+    "dotenv",
+    "cursor",
+    "codex",
+    "parallel-agents"
   ],
   "repository": {
     "type": "git",
