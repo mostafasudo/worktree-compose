@@ -50,4 +50,20 @@ describe("agent tool setup files", () => {
       cwd: "${workspacePath}",
     });
   });
+
+  it("keeps the Claude plugin directory version to plain files the directory accepts", () => {
+    const dir = "plugin-directory";
+    const files = fs.readdirSync(path.join(root, dir), { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.relative(path.join(root, dir), path.join(entry.parentPath ?? entry.path, entry.name)))
+      .sort();
+    expect(files).toEqual([".claude-plugin/icon.png", ".claude-plugin/plugin.json", "README.md", "skills/worktree-compose/SKILL.md"]);
+    const manifest = JSON.parse(read(`${dir}/.claude-plugin/plugin.json`));
+    expect(Object.keys(manifest).sort()).toEqual(["author", "description", "homepage", "keywords", "license", "name", "repository"]);
+    expect(manifest.name).toBe(JSON.parse(read("plugin/.claude-plugin/plugin.json")).name);
+    for (const file of ["README.md", "skills/worktree-compose/SKILL.md"]) {
+      // The directory reads "!`", "@" and "$" in Markdown as commands, file references or arguments.
+      expect(read(`${dir}/${file}`)).not.toMatch(/!`|@|\$|overrides/i);
+    }
+  });
 });
