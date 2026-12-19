@@ -143,6 +143,10 @@ gemini extensions install https://github.com/mostafasudo/worktree-compose
 
 In VS Code, [install it in one click](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522wtc%2522%252C%2522type%2522%253A%2522stdio%2522%252C%2522command%2522%253A%2522npx%2522%252C%2522args%2522%253A%255B%2522-y%2522%252C%2522worktree-compose%2522%252C%2522mcp%2522%255D%257D). In Codex, `codex mcp add wtc -- wtc mcp`.
 
+In Kiro, add it in one click:
+
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=wtc&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22worktree-compose%22%2C%22mcp%22%5D%2C%22disabled%22%3Afalse%2C%22autoApprove%22%3A%5B%5D%7D)
+
 [Setup for Cursor and other clients](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#setup). The server is listed in the official [MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.mostafasudo/worktree-compose` and on [Glama](https://glama.ai/mcp/servers/mostafasudo/worktree-compose).
 
 To teach an agent the workflow, install the [agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md) with `wtc skill --install`, or with `npx skills add mostafasudo/worktree-compose`.
@@ -158,6 +162,10 @@ The [full documentation](https://github.com/mostafasudo/worktree-compose/blob/ma
 ## Contributing
 
 Issues and pull requests are welcome. [Open an issue](https://github.com/mostafasudo/worktree-compose/issues) for a bug or an idea, and if `wtc` saves you time, a ⭐ helps others find it.
+
+## Privacy and support
+
+`wtc` collects no data and sends no telemetry: it runs `git` and `docker compose` on your machine. [Privacy policy](https://www.worktree-compose.com/privacy). For help, [open an issue](https://github.com/mostafasudo/worktree-compose/issues) or email sudomostafa@gmail.com.
 
 ## License
 
