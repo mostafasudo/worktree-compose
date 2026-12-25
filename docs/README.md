@@ -52,7 +52,7 @@ Give each developer or AI agent on a repo its own [git worktree](https://git-scm
 `wtc` reads your existing compose file and turns every worktree into a fully isolated, side-by-side environment with its own database, containers, networks, volumes and host ports, and **zero configuration**.
 
 - ⚡ **Zero config** — reads your existing compose file as it is: hardcoded host ports, `container_name` and fixed subnets are remapped at runtime, never edited
-- 🗄️ **A database per worktree** — migrations and test data on one branch don't touch the others; it starts empty, or from [a copy of main's](#seeded-volumes)
+- 🗄️ **A database per worktree** — when it runs in your compose file, migrations and test data on one branch don't touch the others; it starts empty, or from [a copy of main's](#seeded-volumes)
 - 🔌 **Ports that never collide** — each stack gets free host ports and keeps them across restarts
 - 📦 **Full isolation** — separate containers, networks, and volumes for each stack
 - 🧾 **Nothing in `git status`** — `wtc` never changes a file your branch tracks

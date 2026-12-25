@@ -24,7 +24,7 @@ If `wtc` saves you from a broken dev database, a ⭐ helps other people find it.
 
 [Git worktrees](https://git-scm.com/docs/git-worktree) split your code, not your database. Every worktree, one per AI coding agent or developer, still talks to the same dev database: one branch runs a migration, and the others are on a schema their code doesn't know, often with no error that says why. Run the Docker Compose project once per worktree instead, and the stacks collide: `port is already allocated`, container name conflicts, and new worktrees without their `.env`.
 
-`wtc` reads the compose file you already have and gives each worktree a stack of its own: its own database volume, containers, host ports and env files. A migration you run in one worktree stays there. A new database starts empty, so run your migrations in it, or use `wtc start --seed` to begin with a copy of the main checkout's data.
+`wtc` reads the compose file you already have and gives each worktree a stack of its own: its own database volume, containers, host ports and env files. A migration you run in one worktree stays there. A new database starts empty, so run your migrations in it, or use `wtc start --seed` to begin with a copy of the main checkout's [named volumes](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#seeded-volumes).
 
 A database outside your compose file is still shared, and so are volumes with a fixed `name:`, host port ranges and `network_mode: host`. `wtc doctor` lists the compose settings to change, and [the docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#settings-that-break-isolation) say how. Think `docker compose -p` with the rest done for you: env files, free ports, file sync, promote and cleanup.
 
@@ -34,7 +34,7 @@ A database outside your compose file is still shared, and so are volumes with a 
 |---|---|---|---|
 | Separate files per branch | Yes, via git worktree | No | Yes |
 | Own database and volumes | Yes | Yes | No, shared |
-| `DATABASE_URL` in `.env` points at that database | Automatic | You edit each `.env` | No |
+| `DATABASE_URL` in `.env` points at that database | Automatic for `localhost` URLs, when git ignores `.env` | You edit each `.env` | No |
 | Start with a copy of main's data | `wtc start --seed` | By hand | No |
 | Own host ports per worktree | Automatic and stable | You pick them | No, shared |
 | Config needed | None | Flags on every command | None |
@@ -58,6 +58,8 @@ wtc start --wait      # build and start this worktree's stack, with its own data
 wtc exec web npm run migrate   # your migrate command, on this worktree's database only
 wtc list              # every stack with its status, URL, services and ports
 ```
+
+If `web` can't start until its tables exist, leave out `--wait`, run `wtc compose run --rm web npm run migrate`, then `wtc restart --wait`.
 
 When the work is done:
 
