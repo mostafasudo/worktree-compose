@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- MCP: `wtc_exec`, `wtc_stop` and `wtc_restart` are now marked destructive, so clients that go by tool annotations ask before running them. `wtc_exec` runs any command in a service container, which can delete data there; `wtc_stop` and `wtc_restart` stop running services. `wtc_exec` is also marked open-world, since a command can reach the network. What the tools do has not changed.
+
 ## [2.1.0] - 2026-12-17
 
 ### Added
