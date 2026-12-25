@@ -1,6 +1,6 @@
 {
   "name": "worktree-compose",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Gives each git worktree its own Docker Compose stack, with its own ports, containers, volumes and env files. Adds the worktree-compose skill so Claude can start, inspect and clean up a worktree's stack with the wtc command.",
   "author": {
     "name": "Mostafa Ali",
