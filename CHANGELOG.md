@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-25
+
 ### Security
 
 - MCP: `wtc_exec`, `wtc_stop` and `wtc_restart` are now marked destructive, so clients that go by tool annotations ask before running them. `wtc_exec` runs any command in a service container, which can delete data there; `wtc_stop` and `wtc_restart` stop running services. `wtc_exec` is also marked open-world, since a command can reach the network. What the tools do has not changed.
@@ -240,7 +242,8 @@ Thanks to [@DarellYuhu](https://github.com/DarellYuhu) for monorepo env targetin
 
 - Initial release: `wtc start`, `stop`, `restart`, `list`, `promote`, `clean`, and `mcp`; per-worktree port allocation from `${VAR:-default}` host ports; env file injection; infra file sync; `.wtcrc.json` config.
 
-[Unreleased]: https://github.com/mostafasudo/worktree-compose/compare/v2.1.0...HEAD
+[Unreleased]: https://github.com/mostafasudo/worktree-compose/compare/v2.1.1...HEAD
+[2.1.1]: https://github.com/mostafasudo/worktree-compose/compare/v2.1.0...v2.1.1
 [2.1.0]: https://github.com/mostafasudo/worktree-compose/compare/v2.0.1...v2.1.0
 [2.0.1]: https://github.com/mostafasudo/worktree-compose/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/mostafasudo/worktree-compose/compare/v1.1.2...v2.0.0
