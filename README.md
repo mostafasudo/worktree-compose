@@ -6,7 +6,7 @@
 
 ### Zero-config Docker Compose isolation for git worktrees
 
-Every worktree gets its own ports, database, cache, and containers.
+Every worktree gets its own database, so one branch's migrations don't break the others. Its own containers, ports and `.env` too.
 
 [![npm version](https://img.shields.io/npm/v/worktree-compose?label=npm&color=cb3837&logo=npm)](https://www.npmjs.com/package/worktree-compose)
 [![downloads](https://img.shields.io/npm/dm/worktree-compose?color=cb3837)](https://www.npmjs.com/package/worktree-compose)
@@ -16,27 +16,27 @@ Every worktree gets its own ports, database, cache, and containers.
 
 **[Website](https://www.worktree-compose.com)** · [Guides](https://www.worktree-compose.com/guides) · [Docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md) · [Changelog](https://github.com/mostafasudo/worktree-compose/blob/main/CHANGELOG.md) · [Agent skill](https://github.com/mostafasudo/worktree-compose/blob/main/SKILL.md)
 
-If `wtc` saves you a port clash, a ⭐ helps other people find it.
+If `wtc` saves you from a broken dev database, a ⭐ helps other people find it.
 
-<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-demo.gif" alt="wtc start gives two git worktrees their own Docker Compose stacks on separate ports, next to the main checkout" width="820" />
-
-</div>
-
-Run one Docker Compose project in several [git worktrees](https://git-scm.com/docs/git-worktree), one per AI coding agent or developer, and the stacks collide: `port is already allocated`, container name conflicts, one database shared by every branch, and new worktrees without their `.env`. `wtc` reads the compose file you already have and gives each worktree a stack of its own (its own host ports, containers, database volume and env files), so they all run side by side. A few compose settings stay shared, such as host port ranges, `network_mode: host` and volumes with a fixed `name:`; `wtc doctor` lists them, and [the docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#settings-that-break-isolation) say what to change. Think `docker compose -p` with the rest done for you: free ports, env files, file sync, promote and cleanup.
-
-<div align="center">
-
-<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-explainer.gif" alt="worktree-compose explainer: four agents, four worktrees, four stacks" width="820" />
+<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-demo.gif" alt="wtc start gives two git worktrees their own Docker Compose stacks, each with its own database and ports, next to the main checkout" width="820" />
 
 </div>
+
+[Git worktrees](https://git-scm.com/docs/git-worktree) split your code, not your database. Every worktree, one per AI coding agent or developer, still talks to the same dev database: one branch runs a migration, and the others are on a schema their code doesn't know, often with no error that says why. Run the Docker Compose project once per worktree instead, and the stacks collide: `port is already allocated`, container name conflicts, and new worktrees without their `.env`.
+
+`wtc` reads the compose file you already have and gives each worktree a stack of its own: its own database volume, containers, host ports and env files. A migration you run in one worktree stays there. A new database starts empty, so run your migrations in it, or use `wtc start --seed` to begin with a copy of the main checkout's data.
+
+A database outside your compose file is still shared, and so are volumes with a fixed `name:`, host port ranges and `network_mode: host`. `wtc doctor` lists the compose settings to change, and [the docs](https://github.com/mostafasudo/worktree-compose/blob/main/docs/README.md#settings-that-break-isolation) say how. Think `docker compose -p` with the rest done for you: env files, free ports, file sync, promote and cleanup.
 
 ## How it compares
 
 | | wtc | `docker compose -p` | `claude --worktree` |
 |---|---|---|---|
 | Separate files per branch | Yes, via git worktree | No | Yes |
-| Own host ports per worktree | Automatic and stable | You pick them | No, shared |
 | Own database and volumes | Yes | Yes | No, shared |
+| `DATABASE_URL` in `.env` points at that database | Automatic | You edit each `.env` | No |
+| Start with a copy of main's data | `wtc start --seed` | By hand | No |
+| Own host ports per worktree | Automatic and stable | You pick them | No, shared |
 | Config needed | None | Flags on every command | None |
 | MCP server for agents | Yes | No | n/a |
 
@@ -54,9 +54,9 @@ npm install -g worktree-compose
 git worktree add -b feature ../myapp-feature
 cd ../myapp-feature
 
-wtc start --wait      # build and start this worktree's stack on its own ports; return when it is healthy
+wtc start --wait      # build and start this worktree's stack, with its own database and ports; return when it is healthy
+wtc exec web npm run migrate   # your migrate command, on this worktree's database only
 wtc list              # every stack with its status, URL, services and ports
-wtc exec web sh       # a command in this worktree's own container
 ```
 
 When the work is done:
@@ -90,8 +90,15 @@ Inside a worktree, a command acts on that worktree's stack (`list` shows them al
 
 ## How it works
 
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/mostafasudo/worktree-compose/main/wtc-explainer.gif" alt="worktree-compose explainer: four agents, four worktrees, four stacks" width="820" />
+
+</div>
+
+- **Database.** Each worktree's stack is its own compose project, like `myapp-wt-1-feature`, so your `postgres_data` volume becomes `myapp-wt-1-feature_postgres_data`: same compose file, separate data. It starts empty. `--seed`, or `seedVolumes` in the config, copies the main checkout's volumes in on the first start.
 - **Ports.** A worktree's host ports start from `20000 + port + index` (a backend on `8000` is on `28001` in worktree 1), move to the next free port when that one is taken, and then stay: a stack keeps its ports across restarts.
-- **Isolation.** Each worktree's stack is its own compose project, like `myapp-wt-1-feature`, so containers, networks and volumes are never shared.
+- **Isolation.** Containers and networks are per project too, so the stacks don't see each other.
 - **Your compose file stays as it is.** A port written as `${BACKEND_PORT:-8000}:8000` gets the worktree's value. Hardcoded ports, `container_name` and fixed subnets are remapped at runtime by an override `wtc` generates (Docker Compose 2.24.4 or newer). Each worktree runs its own branch's compose file.
 - **Env files.** Every start copies the untracked env files from main and writes in the worktree's ports and `COMPOSE_PROJECT_NAME`. `localhost:<port>` values, such as a `DATABASE_URL`, are pointed at the worktree's own ports.
 - **Untracked files.** Local certificates and other untracked files the compose file mounts are copied into a worktree that lacks them, as are the files `.worktreeinclude` lists.

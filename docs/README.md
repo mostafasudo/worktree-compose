@@ -47,11 +47,12 @@ wtc list
 
 ## Why wtc?
 
-Spin up multiple developers or AI agents on the same repo — each in its own [git worktree](https://git-scm.com/docs/git-worktree) — and they immediately fight over a single Docker Compose setup: port conflicts, a shared database, a shared cache, colliding containers. You can't run two stacks side by side.
+Give each developer or AI agent on a repo its own [git worktree](https://git-scm.com/docs/git-worktree), and they still share one dev database: a migration on one branch leaves the others on a schema their code doesn't know. Run a second Docker Compose stack to avoid that, and it fights the first one over host ports and container names.
 
-`wtc` reads your existing compose file and turns every worktree into a fully isolated, side-by-side environment — unique host ports, separate containers, networks, and volumes — with **zero configuration**.
+`wtc` reads your existing compose file and turns every worktree into a fully isolated, side-by-side environment with its own database, containers, networks, volumes and host ports, and **zero configuration**.
 
 - ⚡ **Zero config** — reads your existing compose file as it is: hardcoded host ports, `container_name` and fixed subnets are remapped at runtime, never edited
+- 🗄️ **A database per worktree** — migrations and test data on one branch don't touch the others; it starts empty, or from [a copy of main's](#seeded-volumes)
 - 🔌 **Ports that never collide** — each stack gets free host ports and keeps them across restarts
 - 📦 **Full isolation** — separate containers, networks, and volumes for each stack
 - 🧾 **Nothing in `git status`** — `wtc` never changes a file your branch tracks
