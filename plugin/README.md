@@ -4,7 +4,7 @@ Gives each git worktree its own Docker Compose stack, so parallel coding agent s
 
 The plugin adds:
 
-- the `wtc` MCP server (run through `npx -y worktree-compose@2.1.0 mcp`), so the agent can start a worktree's stack, wait until it is healthy, read its ports and logs, run commands in its containers and remove it
+- the `wtc` MCP server (run through `npx -y worktree-compose@2.1.1 mcp`), so the agent can start a worktree's stack, wait until it is healthy, read its ports and logs, run commands in its containers and remove it
 - the worktree-compose agent skill, which teaches the agent the workflow
 
 What it runs: `npx` downloads the worktree-compose package from npm, then the server runs `git` and `docker compose` (or `podman compose`) on your machine, in your repository and its worktrees. It sends no telemetry. Docker or Podman pull images as your compose file asks, as they would without it.
