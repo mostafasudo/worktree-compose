@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "worktree-compose",
-  "version": "2.1.1",
+  "version": "2.1.0",
   "description": "Gives each git worktree its own Docker Compose stack, with its own ports, containers, volumes and env files. Adds the wtc MCP server and agent skill so a coding agent can start, inspect and clean up its own stack.",
   "author": {
     "name": "Mostafa Ali",
