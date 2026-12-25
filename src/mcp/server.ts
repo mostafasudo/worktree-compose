@@ -275,7 +275,7 @@ export function createMcpServer(): McpServer {
       description:
         "Stop the containers of a worktree's stack (compose stop). Containers, networks and volumes are kept; wtc_start resumes them. To remove a stack and its volumes, use wtc_down.",
       inputSchema: { indices: worktreesSchema, all: allSchema },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ indices, all }, extra) =>
       runTool(extra, (reporter, io) =>
@@ -293,7 +293,7 @@ export function createMcpServer(): McpServer {
       description:
         "Restart a worktree's stack (compose stop, then everything wtc_start does with compose up -d, which recreates changed services and keeps their volumes) and return when it is ready. Use after changing the compose file, a Dockerfile, env values or config.",
       inputSchema: startOptions,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async (args: StartArgs, extra) =>
       runTool(extra, (reporter, io) =>
@@ -373,7 +373,8 @@ export function createMcpServer(): McpServer {
         worktree: worktreeSchema,
         timeoutSeconds: z.number().positive().optional().describe("Stop the command after this many seconds. Default: 600."),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      // The command is the caller's: it can drop a database, delete files or reach the network.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     async ({ service, command, worktree, timeoutSeconds }, extra) =>
       runTool(extra, async (_reporter, io) => {

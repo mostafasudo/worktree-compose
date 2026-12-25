@@ -88,11 +88,11 @@ Register it in Claude Code for every project with `claude mcp add --scope user w
 | Tool | Parameters | Notes |
 |------|-----------|-------|
 | `wtc_start` | `indices?`, `all?`, `services?`, `allServices?`, `wait?` (default true), `waitTimeoutSeconds?`, `seed?`, `build?` (default true), `envFile?`, `workspaces?` | Returns when the stack is ready; last content item is JSON with the started stacks and their ports. Failure names the services that are not ready, with logs. |
-| `wtc_stop` | `indices?`, `all?` | Keeps containers and volumes. |
-| `wtc_restart` | same as `wtc_start` | |
+| `wtc_stop` | `indices?`, `all?` | **Destructive**: stops running services. Keeps containers and volumes. |
+| `wtc_restart` | same as `wtc_start` | **Destructive**: stops running services and recreates changed ones. Keeps volumes. |
 | `wtc_down` | `indices?`, `all?`, `keepVolumes?` | **Destructive**: deletes the stack's volumes. |
 | `wtc_list` | `indices?` | First content item is the JSON array of `wtc list --json`. Read-only. |
-| `wtc_exec` | `service`, `command: string[]`, `worktree?`, `timeoutSeconds?` | Exit code and the end of the output; non-zero exit is an error result. No shell: `["sh", "-c", "…"]` for pipes. |
+| `wtc_exec` | `service`, `command: string[]`, `worktree?`, `timeoutSeconds?` | **Destructive**: runs any command, which can delete data in the container. Exit code and the end of the output; non-zero exit is an error result. No shell: `["sh", "-c", "…"]` for pipes. |
 | `wtc_logs` | `services?`, `worktree?`, `tail?`, `since?` | Read-only. |
 | `wtc_promote` | `index`, `force?` | **Destructive**: overwrites files in the checkout the server runs in. |
 | `wtc_clean` | `force?`, `keepWorktrees?`, `dryRun?`, `sweep?` | **Destructive**: every worktree's stack and volumes. |

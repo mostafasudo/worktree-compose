@@ -838,11 +838,11 @@ Started inside a worktree, the server's tools act on that worktree's stack unles
 | Tool | Parameters | What it does | Safety |
 |------|-----------|--------------|--------|
 | `wtc_start` | `indices?: (number \| string)[]`, `all?: boolean`, `services?: string[]`, `allServices?: boolean`, `wait?: boolean` (default `true`), `waitTimeoutSeconds?: number` (default 300), `seed?: boolean`, `build?: boolean` (default `true`), `envFile?: string`, `workspaces?: string[]` | Same as `wtc start --wait`. The last content item is JSON: the started stacks with their ports | not destructive |
-| `wtc_stop` | `indices?`, `all?` | Same as `wtc stop` (`compose stop`) | not destructive: containers and volumes are kept |
-| `wtc_restart` | same as `wtc_start` | Same as `wtc restart --wait` | not destructive |
+| `wtc_stop` | `indices?`, `all?` | Same as `wtc stop` (`compose stop`) | **destructive**: stops running services; containers and volumes are kept |
+| `wtc_restart` | same as `wtc_start` | Same as `wtc restart --wait` | **destructive**: stops running services and recreates changed ones; volumes are kept |
 | `wtc_down` | `indices?`, `all?`, `keepVolumes?: boolean` | Same as `wtc down` | **destructive**: deletes the stack's volumes |
 | `wtc_list` | `indices?` | First content item is the JSON array of `wtc list --json`; warnings follow as separate items | read-only: never writes the registry |
-| `wtc_exec` | `service: string`, `command: string[]`, `worktree?: number \| string`, `timeoutSeconds?: number` (default 600) | Runs the command in the stack's running service container (`compose exec`, no TTY) and returns its exit code and the end of its output. No shell: `["sh", "-c", "…"]` for pipes | changes only the worktree's own stack; a non-zero exit comes back as `isError` |
+| `wtc_exec` | `service: string`, `command: string[]`, `worktree?: number \| string`, `timeoutSeconds?: number` (default 600) | Runs the command in the stack's running service container (`compose exec`, no TTY) and returns its exit code and the end of its output. No shell: `["sh", "-c", "…"]` for pipes | **destructive**: the command can delete data in the container or reach the network; a non-zero exit comes back as `isError` |
 | `wtc_logs` | `services?: string[]`, `worktree?`, `tail?: number` (default 100), `since?: string` | The end of the stack's logs | read-only |
 | `wtc_promote` | `index: number \| string`, `force?: boolean` | Same as `wtc promote`, into the checkout the server runs in | **destructive**: overwrites and deletes files there |
 | `wtc_clean` | `force?`, `keepWorktrees?`, `dryRun?`, `sweep?` (all `boolean`) | Same as `wtc clean`: every worktree's stack | **destructive**: deletes volumes, removes worktrees |
@@ -855,7 +855,7 @@ Started inside a worktree, the server's tools act on that worktree's stack unles
 - Tools that change stacks or files (start, stop, restart, down, promote, clean, prune) run one at a time, so a client retry can't launch a second `compose up` for the same stack. `wtc_exec` and `wtc_logs` do not wait in that line.
 - Cancelling a request stops the command it started; a request cancelled while it waits its turn does not run at all. Requests with a `progressToken` get progress notifications while compose runs.
 - Every tool returns its progress lines. Failures come back as `isError: true` with the reason (including the tail of compose's error output) — also when a teardown or removal inside `wtc_stop`, `wtc_down`, `wtc_clean`, or `wtc_prune` failed.
-- Tool annotations mark `wtc_list`, `wtc_logs` and `wtc_doctor` read-only and `wtc_down`, `wtc_promote`, `wtc_clean`, and `wtc_prune` destructive, so clients can ask before running them.
+- Tool annotations mark `wtc_list`, `wtc_logs` and `wtc_doctor` read-only and `wtc_stop`, `wtc_restart`, `wtc_down`, `wtc_exec`, `wtc_promote`, `wtc_clean`, and `wtc_prune` destructive, so clients can ask before running them.
 - stdout carries only JSON-RPC; all logging goes to stderr.
 
 ## Agent Skill

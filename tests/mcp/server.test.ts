@@ -58,16 +58,18 @@ describe("MCP server", () => {
     expect(byName.wtc_prune.annotations?.destructiveHint).toBe(true);
     // Promote overwrites and deletes files in the target checkout.
     expect(byName.wtc_promote.annotations?.destructiveHint).toBe(true);
-    expect(byName.wtc_stop.annotations).toMatchObject({ destructiveHint: false, idempotentHint: true });
+    // Stop and restart interrupt running services, so clients should ask first.
+    expect(byName.wtc_stop.annotations).toMatchObject({ destructiveHint: true, idempotentHint: true });
+    expect(byName.wtc_restart.annotations).toMatchObject({ destructiveHint: true, idempotentHint: true });
     expect(byName.wtc_stop.description).toMatch(/compose stop/);
 
     const indices = (byName.wtc_start.inputSchema.properties as Record<string, { description?: string }>).indices;
     expect(indices.description).toMatch(/Omit for the worktree the server runs in/);
-    // Removing a stack deletes its data; reading logs changes nothing; a command in a
-    // container only touches the worktree's own stack.
+    // Removing a stack deletes its data; reading logs changes nothing; exec runs any
+    // command, which can delete data in the container or reach the network.
     expect(byName.wtc_down.annotations?.destructiveHint).toBe(true);
     expect(byName.wtc_logs.annotations?.readOnlyHint).toBe(true);
-    expect(byName.wtc_exec.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    expect(byName.wtc_exec.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
     expect(Object.keys(byName.wtc_start.inputSchema.properties ?? {}).sort()).toEqual([
       "all",
       "allServices",
