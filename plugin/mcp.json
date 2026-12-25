@@ -4,7 +4,7 @@
     "wtc": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "worktree-compose@2.1.1", "mcp"]
+      "args": ["-y", "worktree-compose@2.1.0", "mcp"]
     }
   }
 }
